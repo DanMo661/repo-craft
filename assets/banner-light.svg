@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 180" width="1200" height="180" role="img" aria-labelledby="rc-light-cb-title rc-light-cb-desc">
+  <title id="rc-light-cb-title">repo-craft — Dark-mode-safe, code-verified GitHub storefronts.</title>
+  <desc id="rc-light-cb-desc">Light craft-badge utility header for repo-craft</desc>
+  <defs>
+    <pattern id="rc-light-cb-diag" width="16" height="16" patternUnits="userSpaceOnUse">
+      <path d="M 0 16 L 16 0" fill="none" stroke="#d1d9e0" stroke-opacity="0.22" stroke-width="1"/>
+    </pattern>
+  </defs>
+  <rect x="0.5" y="0.5" width="1199" height="179" rx="16" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1"/>
+  <rect x="1" y="1" width="1198" height="178" rx="15" fill="url(#rc-light-cb-diag)"/>
+  <rect x="20" y="20" width="1160" height="140" rx="10" fill="#ffffff" stroke="#d1d9e0" stroke-width="1"/>
+  <g transform="translate(52, 54)">
+    <rect x="0" y="0" width="72" height="72" rx="16" fill="#c2590a"/>
+    <rect x="6" y="6" width="60" height="60" rx="11" fill="none" stroke="#ffffff" stroke-opacity="0.28" stroke-width="1.2"/>
+    <polygon points="36,15 54,36 36,57 18,36" fill="none" stroke="#ffffff" stroke-width="3" stroke-linejoin="round"/>
+    <rect x="30" y="30" width="12" height="12" rx="2" fill="#ffffff"/>
+  </g>
+  <text x="150" y="86" fill="#1f2328" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="40" font-weight="700" letter-spacing="-0.8">repo-craft</text>
+  <text x="150" y="122" fill="#59636e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="17.5" font-weight="400">Dark-mode-safe, code-verified GitHub storefronts.</text>
+  <rect x="1071" y="75" width="81" height="30" rx="5" fill="#fef6ec" stroke="#c2590a" stroke-opacity="0.55" stroke-width="1"/>
+  <text x="1111.5" y="94.5" text-anchor="middle" fill="#c2590a" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.5" font-weight="600">EN + ZH</text>
+  <rect x="948" y="75" width="113" height="30" rx="5" fill="#fef6ec" stroke="#c2590a" stroke-opacity="0.55" stroke-width="1"/>
+  <text x="1004.5" y="94.5" text-anchor="middle" fill="#c2590a" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.5" font-weight="600">n=148 Study</text>
+  <rect x="825" y="75" width="113" height="30" rx="5" fill="#fef6ec" stroke="#c2590a" stroke-opacity="0.55" stroke-width="1"/>
+  <text x="881.5" y="94.5" text-anchor="middle" fill="#c2590a" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.5" font-weight="600">Agent Skill</text>
+</svg>

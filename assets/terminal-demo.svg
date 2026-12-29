@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 278" width="880" height="278" role="img" aria-labelledby="rc-term-title rc-term-desc">
+  <title id="rc-term-title">zsh — repo-craft</title>
+  <desc id="rc-term-desc">Terminal session running python -B scripts/audit_readme.py README.md --archetype ai-agent --check-social-preview assets/social-preview.png</desc>
+  <defs>
+    <clipPath id="rc-term-clip">
+      <rect x="0.5" y="0.5" width="879" height="277" rx="12"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#rc-term-clip)">
+    <rect x="0" y="0" width="880" height="278" fill="#0d1117"/>
+    <rect x="0" y="0" width="880" height="38" fill="#161b22"/>
+    <line x1="0" y1="38" x2="880" y2="38" stroke="#30363d" stroke-width="1"/>
+  </g>
+  <rect x="0.5" y="0.5" width="879" height="277" rx="12" fill="none" stroke="#30363d" stroke-width="1"/>
+  <circle cx="22" cy="19" r="5" fill="#ff5f56" fill-opacity="0.82"/>
+  <circle cx="40" cy="19" r="5" fill="#ffbd2e" fill-opacity="0.82"/>
+  <circle cx="58" cy="19" r="5" fill="#27c93f" fill-opacity="0.82"/>
+  <text x="440.0" y="23.5" text-anchor="middle" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.5">zsh — repo-craft</text>
+  <text x="24" y="68" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13.5" xml:space="preserve"><tspan fill="#3fb950" font-weight="700">$</tspan><tspan fill="#f0f6fc"> python -B scripts/audit_readme.py README.md --archetype ai-agent --check-social-preview</tspan></text>
+  <text x="40" y="90" fill="#f0f6fc" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13.5" xml:space="preserve">  assets/social-preview.png</text>
+  <text x="24" y="112" fill="#9198a1" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13.5" xml:space="preserve">repo-craft audit: README.md (archetype=ai-agent, lang=en)</text>
+  <text x="24" y="134" fill="#9198a1" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13.5" xml:space="preserve">========================================================================</text>
+  <text x="24" y="178" fill="#9198a1" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13.5" xml:space="preserve">No issues found.</text>
+  <text x="24" y="222" fill="#9198a1" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13.5" xml:space="preserve">------------------------------------------------------------------------</text>
+  <text x="24" y="244" fill="#3fb950" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13.5" xml:space="preserve">Scorecard: PASS | Score: 100/100 | Errors: 0 | Warnings: 0 | Info: 0</text>
+</svg>

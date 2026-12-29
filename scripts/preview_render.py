@@ -1,0 +1,1482 @@
+#!/usr/bin/env python3
+"""GitHub Primer v8+ local README preview renderer & headless screenshot capturer.
+
+Features:
+  - Pure Python 3.10+ stdlib GFM-to-HTML renderer (headings + GitHub anchors, fenced code,
+    tables, task lists, GitHub Alerts [!NOTE..CAUTION], <details>, <picture>, inline markup).
+  - Strict GitHub sanitizer parity: strips <style>, <script>, <iframe>, <object>, <embed>,
+    <form>, inline <svg>, style="...", class="...", target="_blank", and unsafe URLs BEFORE
+    wrapping in the GitHub Primer v8+ standalone preview shell.
+  - Exact Primer v8+ tokens (Light #ffffff, Dark Default #0d1117, Dark Dimmed #212830,
+    and Desync stress-test theme) at 896px inner README content column width.
+  - Deterministic <picture> media resolution per target theme + optional headless
+    Edge/Chrome --screenshot mode generating preview-light.png, preview-dark.png, etc.
+"""
+
+from __future__ import annotations
+
+import argparse
+import html
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+try:
+    from PIL import Image
+
+    HAS_PIL = True
+except ImportError:  # pragma: no cover - optional runtime enhancement
+    HAS_PIL = False
+
+# Authoritative GitHub Primer v8+ theme definitions (Section 2.3 & Section 6.1)
+THEMES: dict[str, dict[str, str]] = {
+    "light": {
+        "label": "GitHub Primer v8+ · Light Default",
+        "color_scheme": "light",
+        "media_emulation": "light",
+        "bg_default": "#ffffff",
+        "bg_muted": "#f6f8fa",
+        "bg_inset": "#f6f8fa",
+        "border_default": "#d1d9e0",
+        "border_muted": "#d1d9e0b3",
+        "fg_default": "#1f2328",
+        "fg_muted": "#59636e",
+        "fg_accent": "#0969da",
+        "fg_success": "#1a7f37",
+        "fg_attention": "#9a6700",
+        "fg_danger": "#d1242f",
+        "fg_done": "#8250df",
+        "code_inline_bg": "rgba(129, 139, 152, 0.12)",
+        "kbd_bg": "#f6f8fa",
+    },
+    "dark": {
+        "label": "GitHub Primer v8+ · Dark Default",
+        "color_scheme": "dark",
+        "media_emulation": "dark",
+        "bg_default": "#0d1117",
+        "bg_muted": "#151b23",
+        "bg_inset": "#010409",
+        "border_default": "#3d444d",
+        "border_muted": "#3d444db3",
+        "fg_default": "#f0f6fc",
+        "fg_muted": "#9198a1",
+        "fg_accent": "#4493f8",
+        "fg_success": "#3fb950",
+        "fg_attention": "#d29922",
+        "fg_danger": "#f85149",
+        "fg_done": "#ab7df8",
+        "code_inline_bg": "rgba(101, 108, 118, 0.24)",
+        "kbd_bg": "#151b23",
+    },
+    "dimmed": {
+        "label": "GitHub Primer v8+ · Dark Dimmed",
+        "color_scheme": "dark",
+        "media_emulation": "dark",
+        "bg_default": "#212830",
+        "bg_muted": "#262c36",
+        "bg_inset": "#151b23",
+        "border_default": "#3d444d",
+        "border_muted": "#3d444db3",
+        "fg_default": "#d1d7e0",
+        "fg_muted": "#9198a1",
+        "fg_accent": "#478be6",
+        "fg_success": "#57ab5a",
+        "fg_attention": "#c69026",
+        "fg_danger": "#e5534b",
+        "fg_done": "#986ee2",
+        "code_inline_bg": "rgba(101, 108, 118, 0.26)",
+        "kbd_bg": "#262c36",
+    },
+    "desync": {
+        "label": "Theme-Desync Stress Test · Light Canvas + Dark <picture>",
+        "color_scheme": "light",
+        "media_emulation": "dark",
+        "bg_default": "#ffffff",
+        "bg_muted": "#f6f8fa",
+        "bg_inset": "#f6f8fa",
+        "border_default": "#d1d9e0",
+        "border_muted": "#d1d9e0b3",
+        "fg_default": "#1f2328",
+        "fg_muted": "#59636e",
+        "fg_accent": "#0969da",
+        "fg_success": "#1a7f37",
+        "fg_attention": "#9a6700",
+        "fg_danger": "#d1242f",
+        "fg_done": "#8250df",
+        "code_inline_bg": "rgba(129, 139, 152, 0.12)",
+        "kbd_bg": "#f6f8fa",
+    },
+    "desync-dark": {
+        "label": "Theme-Desync Stress Test · Dark Canvas + Light <picture>",
+        "color_scheme": "dark",
+        "media_emulation": "light",
+        "bg_default": "#0d1117",
+        "bg_muted": "#151b23",
+        "bg_inset": "#010409",
+        "border_default": "#3d444d",
+        "border_muted": "#3d444db3",
+        "fg_default": "#f0f6fc",
+        "fg_muted": "#9198a1",
+        "fg_accent": "#4493f8",
+        "fg_success": "#3fb950",
+        "fg_attention": "#d29922",
+        "fg_danger": "#f85149",
+        "fg_done": "#ab7df8",
+        "code_inline_bg": "rgba(101, 108, 118, 0.24)",
+        "kbd_bg": "#151b23",
+    },
+}
+
+ALERT_META: dict[str, tuple[str, str]] = {
+    "NOTE": ("Note", "note"),
+    "TIP": ("Tip", "tip"),
+    "IMPORTANT": ("Important", "important"),
+    "WARNING": ("Warning", "warning"),
+    "CAUTION": ("Caution", "caution"),
+}
+
+# Verified GitHub HTML Sanitizer Allowlist (Section 1.1 & 1.2)
+VOID_TAGS = {"img", "br", "hr", "source", "input"}
+STRIP_WITH_CONTENT_TAGS = {
+    "style",
+    "script",
+    "iframe",
+    "object",
+    "embed",
+    "form",
+    "svg",
+    "noscript",
+    "template",
+    "textarea",
+    "button",
+    "select",
+    "link",
+    "meta",
+}
+
+ALLOWED_ATTRS: dict[str, set[str]] = {
+    "picture": set(),
+    "source": {"media", "srcset", "type"},
+    "img": {"src", "alt", "width", "height", "align", "loading", "title"},
+    "div": {"align", "id"},
+    "p": {"align", "id"},
+    "span": {"id", "title"},
+    "br": set(),
+    "hr": set(),
+    "details": {"open"},
+    "summary": set(),
+    "table": {"align", "width"},
+    "thead": {"align", "valign"},
+    "tbody": {"align", "valign"},
+    "tfoot": {"align", "valign"},
+    "tr": {"align", "valign"},
+    "th": {"align", "valign", "colspan", "rowspan", "width"},
+    "td": {"align", "valign", "colspan", "rowspan", "width"},
+    "caption": {"align"},
+    "a": {"href", "id", "name", "title"},
+    "h1": {"align", "id"},
+    "h2": {"align", "id"},
+    "h3": {"align", "id"},
+    "h4": {"align", "id"},
+    "h5": {"align", "id"},
+    "h6": {"align", "id"},
+    "ul": {"id"},
+    "ol": {"start", "type", "id"},
+    "li": {"id"},
+    "dl": set(),
+    "dt": set(),
+    "dd": set(),
+    "blockquote": set(),
+    "pre": set(),
+    "code": set(),
+    "kbd": set(),
+    "sub": set(),
+    "sup": set(),
+    "strong": set(),
+    "em": set(),
+    "del": set(),
+    "ins": set(),
+    "mark": set(),
+    "abbr": {"title"},
+    "samp": set(),
+    "b": set(),
+    "i": set(),
+    "small": set(),
+    "q": set(),
+    "video": {"src", "width", "height", "controls", "muted", "autoplay", "loop"},
+}
+
+
+# ---------------------------------------------------------------------------
+# GITHUB ANCHOR SLUGGER & URL HELPERS
+# ---------------------------------------------------------------------------
+
+
+def github_slug(text: str, seen: dict[str, int]) -> str:
+    """Replicate GitHub's heading anchor slugification + deduplication."""
+    plain = re.sub(r"<[^>]+>", "", text)
+    plain = re.sub(r"`([^`]+)`", r"\1", plain)
+    plain = re.sub(r"!\[([^\]]*)\]\([^)]+\)", r"\1", plain)
+    plain = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", plain)
+    plain = plain.strip().lower()
+    # Keep unicode letters/digits, spaces, and hyphens
+    cleaned_chars: list[str] = []
+    for ch in plain:
+        if ch.isalnum() or ch in (" ", "-", "_"):
+            cleaned_chars.append(ch)
+    slug = "".join(cleaned_chars).strip().replace(" ", "-")
+    if not slug:
+        slug = "section"
+    count = seen.get(slug, 0)
+    seen[slug] = count + 1
+    return slug if count == 0 else f"{slug}-{count}"
+
+
+def _is_safe_url(url: str, *, allow_mailto: bool = True) -> bool:
+    u = url.strip()
+    if not u:
+        return True
+    parsed = urlparse(u)
+    if not parsed.scheme:
+        return True
+    scheme = parsed.scheme.lower()
+    if scheme in ("http", "https"):
+        return True
+    if allow_mailto and scheme == "mailto":
+        return True
+    return False
+
+
+def _resolve_asset_url(url: str, readme_dir: Path | None, out_dir: Path | None) -> str:
+    """Rebase relative local asset paths from readme_dir so out_dir HTML loads them cleanly."""
+    raw = url.strip()
+    if not raw or raw.startswith("#") or readme_dir is None or out_dir is None:
+        return raw
+    parsed = urlparse(raw)
+    if parsed.scheme in ("http", "https", "mailto", "data", "file"):
+        return raw
+    # Split off query/fragment if any
+    base_part = parsed.path
+    suffix = ""
+    if parsed.query:
+        suffix += "?" + parsed.query
+    if parsed.fragment:
+        suffix += "#" + parsed.fragment
+    if not base_part:
+        return raw
+
+    target = (readme_dir / base_part).resolve()
+    try:
+        rel = os.path.relpath(target, out_dir.resolve())
+        return Path(rel).as_posix() + suffix
+    except ValueError:
+        return target.as_uri() + suffix
+
+
+def _first_srcset_url(srcset: str) -> str:
+    first = srcset.split(",")[0].strip()
+    if not first:
+        return ""
+    return first.split()[0].strip()
+
+
+# ---------------------------------------------------------------------------
+# GITHUB SANITIZER PARITY + DETERMINISTIC <PICTURE> RESOLVER
+# ---------------------------------------------------------------------------
+
+
+class GitHubSanitizer(HTMLParser):
+    """Strip disallowed tags/attributes with exact GitHub html-pipeline parity."""
+
+    def __init__(
+        self,
+        *,
+        readme_dir: Path | None = None,
+        out_dir: Path | None = None,
+        emulate_media: str | None = None,
+    ) -> None:
+        super().__init__(convert_charrefs=False)
+        self.readme_dir = readme_dir
+        self.out_dir = out_dir
+        self.emulate_media = emulate_media
+        self._out: list[str] = []
+        self._skip_stack: list[str] = []
+        self._in_picture = False
+        self._pic_sources: list[tuple[str, str]] = []
+        self._pic_img_attrs: list[tuple[str, str | None]] | None = None
+        self._pic_raw_chunks: list[str] = []
+
+    def _emit(self, chunk: str) -> None:
+        if self._in_picture:
+            self._pic_raw_chunks.append(chunk)
+        else:
+            self._out.append(chunk)
+
+    def _filter_attrs(self, tag: str, attrs: list[tuple[str, str | None]]) -> list[tuple[str, str | None]]:
+        allowed = ALLOWED_ATTRS.get(tag, set())
+        cleaned: list[tuple[str, str | None]] = []
+        for k, v in attrs:
+            key = k.lower()
+            if key not in allowed:
+                continue
+            if key.startswith("on"):
+                continue
+            val = v if v is not None else ""
+            if key == "href":
+                if not _is_safe_url(val, allow_mailto=True):
+                    continue
+            elif key == "src":
+                if tag == "video":
+                    if not val.strip().startswith("https://github.com/user-attachments/assets/"):
+                        continue
+                else:
+                    if not _is_safe_url(val, allow_mailto=False):
+                        continue
+                    val = _resolve_asset_url(val, self.readme_dir, self.out_dir)
+            elif key == "srcset":
+                first_url = _first_srcset_url(val)
+                if not _is_safe_url(first_url, allow_mailto=False):
+                    continue
+                val = _resolve_asset_url(first_url, self.readme_dir, self.out_dir)
+            cleaned.append((key, val if v is not None else None))
+        return cleaned
+
+    @staticmethod
+    def _format_tag(tag: str, attrs: list[tuple[str, str | None]], self_close: bool = False) -> str:
+        parts = [f"<{tag}"]
+        for k, v in attrs:
+            if v is None:
+                parts.append(f" {k}")
+            else:
+                parts.append(f' {k}="{html.escape(v, quote=True)}"')
+        parts.append(" />" if self_close else ">")
+        return "".join(parts)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if self._skip_stack:
+            if t in STRIP_WITH_CONTENT_TAGS:
+                self._skip_stack.append(t)
+            return
+        if t in STRIP_WITH_CONTENT_TAGS:
+            self._skip_stack.append(t)
+            return
+        if t not in ALLOWED_ATTRS:
+            # Unknown tag: strip the tag wrapper, keep inner text (like GitHub)
+            return
+
+        filtered = self._filter_attrs(t, attrs)
+
+        if t == "picture" and self.emulate_media in ("light", "dark"):
+            self._in_picture = True
+            self._pic_sources = []
+            self._pic_img_attrs = None
+            self._pic_raw_chunks = []
+            return
+
+        if self._in_picture:
+            if t == "source":
+                attr_map = {k: (v or "") for k, v in filtered}
+                media = attr_map.get("media", "")
+                srcset = attr_map.get("srcset", "")
+                if srcset:
+                    self._pic_sources.append((media, srcset))
+                return
+            if t == "img":
+                self._pic_img_attrs = filtered
+                return
+
+        self._emit(self._format_tag(t, filtered, self_close=False))
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if self._skip_stack or t in STRIP_WITH_CONTENT_TAGS:
+            return
+        if t not in ALLOWED_ATTRS:
+            return
+        filtered = self._filter_attrs(t, attrs)
+        if self._in_picture:
+            if t == "source":
+                attr_map = {k: (v or "") for k, v in filtered}
+                media = attr_map.get("media", "")
+                srcset = attr_map.get("srcset", "")
+                if srcset:
+                    self._pic_sources.append((media, srcset))
+                return
+            if t == "img":
+                self._pic_img_attrs = filtered
+                return
+        self._emit(self._format_tag(t, filtered, self_close=True))
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if self._skip_stack:
+            if t == self._skip_stack[-1]:
+                self._skip_stack.pop()
+            elif t in self._skip_stack:
+                while self._skip_stack and self._skip_stack[-1] != t:
+                    self._skip_stack.pop()
+                if self._skip_stack:
+                    self._skip_stack.pop()
+            return
+
+        if t == "picture" and self._in_picture:
+            self._flush_picture()
+            return
+
+        if t not in ALLOWED_ATTRS or t in VOID_TAGS:
+            return
+        self._emit(f"</{t}>")
+
+    def _flush_picture(self) -> None:
+        target = self.emulate_media or "light"
+        matched_src: str | None = None
+        pat = re.compile(rf"prefers-color-scheme\s*:\s*{re.escape(target)}\b", re.IGNORECASE)
+        for media, srcset in self._pic_sources:
+            if pat.search(media):
+                matched_src = srcset
+                break
+
+        img_attrs = list(self._pic_img_attrs or [])
+        if matched_src:
+            replaced = False
+            new_attrs: list[tuple[str, str | None]] = []
+            for k, v in img_attrs:
+                if k == "src":
+                    new_attrs.append(("src", matched_src))
+                    replaced = True
+                else:
+                    new_attrs.append((k, v))
+            if not replaced:
+                new_attrs.insert(0, ("src", matched_src))
+            img_attrs = new_attrs
+
+        self._in_picture = False
+        if img_attrs:
+            self._out.append(f'<picture data-rc-media="{target}">')
+            self._out.append(self._format_tag("img", img_attrs, self_close=False))
+            self._out.append("</picture>")
+        self._pic_sources = []
+        self._pic_img_attrs = None
+        self._pic_raw_chunks = []
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_stack:
+            return
+        self._emit(data)
+
+    def handle_entityref(self, name: str) -> None:
+        if self._skip_stack:
+            return
+        self._emit(f"&{name};")
+
+    def handle_charref(self, name: str) -> None:
+        if self._skip_stack:
+            return
+        self._emit(f"&#{name};")
+
+    def handle_comment(self, data: str) -> None:
+        # Preserve internal renderer tokens ONLY; strip user HTML comments just like GitHub
+        if data.startswith("RC-SYS:"):
+            self._emit(f"<!--{data}-->")
+
+    def get_html(self) -> str:
+        if self._in_picture:
+            self._flush_picture()
+        return "".join(self._out)
+
+
+def sanitize_github_html(
+    raw_html: str,
+    *,
+    readme_dir: Path | None = None,
+    out_dir: Path | None = None,
+    emulate_media: str | None = None,
+) -> str:
+    parser = GitHubSanitizer(
+        readme_dir=readme_dir,
+        out_dir=out_dir,
+        emulate_media=emulate_media,
+    )
+    parser.feed(raw_html)
+    parser.close()
+    return parser.get_html()
+
+
+# ---------------------------------------------------------------------------
+# PURE-STDLIB GFM-TO-HTML RENDERER
+# ---------------------------------------------------------------------------
+
+FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+ATX_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*#*[ \t]*$")
+HR_RE = re.compile(r"^ {0,3}(?:(\*[ \t]*){3,}|(-[ \t]*){3,}|(_[ \t]*){3,})$")
+ALERT_HEADER_RE = re.compile(r"^>[ \t]*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*$")
+UL_ITEM_RE = re.compile(r"^([ \t]*)[-*+][ \t]+(.*)$")
+OL_ITEM_RE = re.compile(r"^([ \t]*)(\d+)[.)][ \t]+(.*)$")
+TASK_ITEM_RE = re.compile(r"^\[([ xX])\][ \t]+(.*)$")
+TABLE_SEP_RE = re.compile(r"^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)*\|?[ \t]*$")
+RAW_BLOCK_START_RE = re.compile(
+    r"^ {0,3}<(/?(?:picture|source|div|p|details|summary|table|thead|tbody|tfoot|tr|th|td|caption|"
+    r"h[1-6]|ul|ol|li|dl|dt|dd|hr|br|blockquote|pre|video|style|script|iframe|svg|object|embed|form)\b|!--)",
+    re.IGNORECASE,
+)
+
+
+def _split_table_row(line: str) -> list[str]:
+    s = line.strip()
+    if s.startswith("|"):
+        s = s[1:]
+    if s.endswith("|") and not s.endswith(r"\|"):
+        s = s[:-1]
+    cells: list[str] = []
+    buf: list[str] = []
+    escaped = False
+    in_code = False
+    for ch in s:
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            continue
+        if ch == "\\" and not in_code:
+            escaped = True
+            continue
+        if ch == "`":
+            in_code = not in_code
+            buf.append(ch)
+            continue
+        if ch == "|" and not in_code:
+            cells.append("".join(buf).strip())
+            buf = []
+            continue
+        buf.append(ch)
+    cells.append("".join(buf).strip())
+    return cells
+
+
+def _parse_table_alignments(sep_line: str) -> list[str]:
+    aligns: list[str] = []
+    for cell in _split_table_row(sep_line):
+        c = cell.strip()
+        left = c.startswith(":")
+        right = c.endswith(":")
+        if left and right:
+            aligns.append("center")
+        elif right:
+            aligns.append("right")
+        elif left:
+            aligns.append("left")
+        else:
+            aligns.append("")
+    return aligns
+
+
+def render_inline_gfm(text: str) -> str:
+    """Render GFM inline syntax while preserving raw HTML tags for the sanitizer pass."""
+    tokens: list[str] = []
+
+    def stash(html_piece: str) -> str:
+        idx = len(tokens)
+        tokens.append(html_piece)
+        return f"\x00T{idx}\x00"
+
+    # 1. Inline code spans (handles single or multi-backtick spans)
+    def repl_code(m: re.Match[str]) -> str:
+        code_inner = m.group(2)
+        if len(code_inner) >= 2 and code_inner.startswith(" ") and code_inner.endswith(" ") and code_inner.strip():
+            code_inner = code_inner[1:-1]
+        return stash(f"<code>{html.escape(code_inner)}</code>")
+
+    s = re.sub(r"(`+)(.+?)\1", repl_code, text)
+
+    # 2. Protect raw inline HTML tags (including comments and disallowed tags so sanitizer handles them)
+    s = re.sub(
+        r"(<!--.*?-->|</?[A-Za-z][A-Za-z0-9-]*(?:\s+[^<>]*)?/?>)",
+        lambda m: stash(m.group(1)),
+        s,
+        flags=re.DOTALL,
+    )
+
+    # 3. Backslash escapes for Markdown punctuation (including \$)
+    s = re.sub(r"\\([\\`*_{}\[\]()#+\-.!|$~<>])", lambda m: stash(html.escape(m.group(1))), s)
+
+    # 4. Escape remaining raw < > & so bare angle brackets don't break HTML
+    s = html.escape(s, quote=False)
+
+    # 5. Images: ![alt](url "title")
+    def repl_img(m: re.Match[str]) -> str:
+        alt = m.group(1)
+        dest = m.group(2).strip()
+        title_attr = ""
+        tm = re.match(r'^(\S+)(?:\s+"([^"]*)")?$', dest)
+        if tm:
+            src = tm.group(1)
+            if tm.group(2):
+                title_attr = f' title="{html.escape(tm.group(2), quote=True)}"'
+        else:
+            src = dest
+        return stash(
+            f'<img src="{html.escape(src, quote=True)}" alt="{html.escape(alt, quote=True)}"{title_attr}>'
+        )
+
+    s = re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", repl_img, s)
+
+    # 6. Links: [label](url "title")
+    def repl_link(m: re.Match[str]) -> str:
+        label = m.group(1)
+        dest = m.group(2).strip()
+        title_attr = ""
+        tm = re.match(r'^(\S+)(?:\s+"([^"]*)")?$', dest)
+        if tm:
+            href = tm.group(1)
+            if tm.group(2):
+                title_attr = f' title="{html.escape(tm.group(2), quote=True)}"'
+        else:
+            href = dest
+        return stash(f'<a href="{html.escape(href, quote=True)}"{title_attr}>{label}</a>')
+
+    s = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", repl_link, s)
+
+    # 7. Autolinks <https://...> (already escaped to &lt;https://...&gt;)
+    s = re.sub(
+        r"&lt;(https?://[^\s&]+)&gt;",
+        lambda m: stash(f'<a href="{m.group(1)}">{m.group(1)}</a>'),
+        s,
+    )
+
+    # 8. Strikethrough ~~text~~
+    s = re.sub(r"~~(?=\S)(.+?)(?<=\S)~~", r"<del>\1</del>", s)
+
+    # 9. Bold + Italic, Bold, Italic
+    s = re.sub(r"\*\*\*(?=\S)(.+?)(?<=\S)\*\*\*", r"<strong><em>\1</em></strong>", s)
+    s = re.sub(r"\*\*(?=\S)(.+?)(?<=\S)\*\*", r"<strong>\1</strong>", s)
+    s = re.sub(r"(?<!\w)__(?=\S)(.+?)(?<=\S)__(?!\w)", r"<strong>\1</strong>", s)
+    s = re.sub(r"\*(?=\S)(.+?)(?<=\S)\*", r"<em>\1</em>", s)
+    s = re.sub(r"(?<!\w)_(?=\S)(.+?)(?<=\S)_(?!\w)", r"<em>\1</em>", s)
+
+    # 10. Bare URLs outside stashed tokens
+    s = re.sub(
+        r"(?<!['\"=])(https?://[^\s<>()]+)",
+        lambda m: f'<a href="{m.group(1)}">{m.group(1)}</a>',
+        s,
+    )
+
+    # Restore stashed tokens (may be nested inside link labels)
+    for _ in range(4):
+        if "\x00T" not in s:
+            break
+        s = re.sub(r"\x00T(\d+)\x00", lambda m: tokens[int(m.group(1))], s)
+    return s
+
+
+def _render_blocks(
+    lines: list[str],
+    seen_slugs: dict[str, int],
+    sys_blocks: list[str],
+) -> str:
+    """Block-level GFM parser supporting alerts, tables, fenced code, lists, and HTML blocks."""
+    out: list[str] = []
+    n = len(lines)
+    i = 0
+
+    def stash_sys(trusted_html: str) -> str:
+        idx = len(sys_blocks)
+        sys_blocks.append(trusted_html)
+        return f"<!--RC-SYS:{idx}-->"
+
+    while i < n:
+        line = lines[i]
+        stripped = line.strip()
+
+        # Blank line
+        if not stripped:
+            i += 1
+            continue
+
+        # 1. Fenced code block
+        fm = FENCE_OPEN_RE.match(line)
+        if fm:
+            fence = fm.group(1)
+            info = fm.group(2).strip()
+            lang = info.split()[0].lower() if info else ""
+            code_lines: list[str] = []
+            i += 1
+            close_pat = re.compile(rf"^ {{0,3}}{re.escape(fence[0])}{{{len(fence)},}}[ \t]*$")
+            while i < n and not close_pat.match(lines[i]):
+                code_lines.append(lines[i])
+                i += 1
+            if i < n:
+                i += 1
+            code_text = html.escape("\n".join(code_lines))
+            if lang == "mermaid":
+                out.append(
+                    stash_sys(
+                        '<div class="rc-mermaid-box">'
+                        '<div class="rc-mermaid-label">Mermaid Diagram (rendered natively on github.com)</div>'
+                        f"<pre><code>{code_text}</code></pre>"
+                        "</div>"
+                    )
+                )
+            else:
+                lang_attr = f' data-lang="{html.escape(lang, quote=True)}"' if lang else ""
+                out.append(stash_sys(f"<pre{lang_attr}><code>{code_text}</code></pre>"))
+            continue
+
+        # 2. ATX Heading
+        hm = ATX_HEADING_RE.match(line)
+        if hm:
+            level = len(hm.group(1))
+            content = (hm.group(2) or "").strip()
+            slug = github_slug(content, seen_slugs)
+            out.append(f'<h{level} id="{html.escape(slug, quote=True)}">{render_inline_gfm(content)}</h{level}>')
+            i += 1
+            continue
+
+        # 3. Horizontal Rule
+        if HR_RE.match(line):
+            out.append("<hr>")
+            i += 1
+            continue
+
+        # 4. Setext Heading (only if next line is === or ---)
+        if i + 1 < n and re.match(r"^ {0,3}(=+|-+)[ \t]*$", lines[i + 1]) and not line.lstrip().startswith((">", "-", "*", "+")):
+            level = 1 if lines[i + 1].lstrip().startswith("=") else 2
+            content = stripped
+            slug = github_slug(content, seen_slugs)
+            out.append(f'<h{level} id="{html.escape(slug, quote=True)}">{render_inline_gfm(content)}</h{level}>')
+            i += 2
+            continue
+
+        # 5. GitHub Alert (> [!NOTE..CAUTION], top-level zero leading indentation)
+        am = ALERT_HEADER_RE.match(line)
+        if am:
+            alert_type = am.group(1)
+            label, css_key = ALERT_META[alert_type]
+            body_lines: list[str] = []
+            i += 1
+            while i < n and lines[i].startswith(">"):
+                sub = lines[i][1:]
+                if sub.startswith(" "):
+                    sub = sub[1:]
+                body_lines.append(sub)
+                i += 1
+            inner_html = _render_blocks(body_lines, seen_slugs, sys_blocks)
+            # Sanitize alert body BEFORE injecting trusted GitHub Primer alert container
+            out.append(
+                stash_sys(
+                    f'<div class="markdown-alert markdown-alert-{css_key}" data-alert="{css_key}">'
+                    f'<p class="markdown-alert-title">{label}</p>'
+                    f"{inner_html}"
+                    "</div>"
+                )
+            )
+            continue
+
+        # 6. Regular Blockquote
+        if re.match(r"^ {0,3}>", line):
+            bq_lines: list[str] = []
+            while i < n and re.match(r"^ {0,3}>", lines[i]):
+                sub = re.sub(r"^ {0,3}> ?", "", lines[i], count=1)
+                bq_lines.append(sub)
+                i += 1
+            inner = _render_blocks(bq_lines, seen_slugs, sys_blocks)
+            out.append(f"<blockquote>\n{inner}\n</blockquote>")
+            continue
+
+        # 7. GFM Table
+        if i + 1 < n and "|" in line and TABLE_SEP_RE.match(lines[i + 1]):
+            headers = _split_table_row(line)
+            aligns = _parse_table_alignments(lines[i + 1])
+            i += 2
+            rows_data: list[list[str]] = []
+            while i < n and lines[i].strip() and "|" in lines[i]:
+                rows_data.append(_split_table_row(lines[i]))
+                i += 1
+            thead_cells = []
+            for idx, hcell in enumerate(headers):
+                al = aligns[idx] if idx < len(aligns) else ""
+                al_attr = f' align="{al}"' if al else ""
+                thead_cells.append(f"<th{al_attr}>{render_inline_gfm(hcell)}</th>")
+            tbody_rows = []
+            for r in rows_data:
+                tds = []
+                for idx in range(len(headers)):
+                    val = r[idx] if idx < len(r) else ""
+                    al = aligns[idx] if idx < len(aligns) else ""
+                    al_attr = f' align="{al}"' if al else ""
+                    tds.append(f"<td{al_attr}>{render_inline_gfm(val)}</td>")
+                tbody_rows.append("<tr>" + "".join(tds) + "</tr>")
+            out.append(
+                "<table>\n<thead><tr>"
+                + "".join(thead_cells)
+                + "</tr></thead>\n<tbody>\n"
+                + "\n".join(tbody_rows)
+                + "\n</tbody>\n</table>"
+            )
+            continue
+
+        # 8. Unordered / Task List or Ordered List
+        ulm = UL_ITEM_RE.match(line)
+        olm = OL_ITEM_RE.match(line) if not ulm else None
+        if ulm or olm:
+            is_ordered = olm is not None
+            list_tag = "ol" if is_ordered else "ul"
+            start_attr = ""
+            if is_ordered and olm and olm.group(2) != "1":
+                start_attr = f' start="{int(olm.group(2))}"'
+            items_html: list[str] = []
+            item_pat = OL_ITEM_RE if is_ordered else UL_ITEM_RE
+            while i < n:
+                m_item = item_pat.match(lines[i])
+                if not m_item:
+                    break
+                text_part = m_item.group(3 if is_ordered else 2)
+                i += 1
+                # Collect indented continuation lines
+                cont = [text_part]
+                while i < n and lines[i].strip() and not item_pat.match(lines[i]) and re.match(r"^[ \t]{2,}\S", lines[i]):
+                    if UL_ITEM_RE.match(lines[i]) or OL_ITEM_RE.match(lines[i]):
+                        break
+                    cont.append(lines[i].strip())
+                    i += 1
+                joined = " ".join(cont)
+                tm = TASK_ITEM_RE.match(joined)
+                if tm and not is_ordered:
+                    checked = tm.group(1).lower() == "x"
+                    chk_attr = " checked" if checked else ""
+                    items_html.append(
+                        stash_sys(
+                            '<li class="task-list-item">'
+                            f'<input type="checkbox" class="task-list-item-checkbox" disabled{chk_attr}> '
+                            f"{render_inline_gfm(tm.group(2))}</li>"
+                        )
+                    )
+                else:
+                    items_html.append(f"<li>{render_inline_gfm(joined)}</li>")
+            out.append(f"<{list_tag}{start_attr}>\n" + "\n".join(items_html) + f"\n</{list_tag}>")
+            continue
+
+        # 9. Raw HTML blocks (respecting blank-line separation like CommonMark Type 6)
+        if RAW_BLOCK_START_RE.match(line):
+            # Special case: multiline <style> / <script> / <svg> must be collected through its closing tag
+            m_raw = re.match(r"^ {0,3}<(style|script|svg|iframe)\b", line, re.IGNORECASE)
+            if m_raw:
+                raw_tag = m_raw.group(1).lower()
+                close_re = re.compile(rf"</{raw_tag}\s*>", re.IGNORECASE)
+                buf = [line]
+                i += 1
+                if not close_re.search(line):
+                    while i < n:
+                        buf.append(lines[i])
+                        if close_re.search(lines[i]):
+                            i += 1
+                            break
+                        i += 1
+                out.append("\n".join(buf))
+                continue
+
+            html_lines = [line]
+            i += 1
+            while i < n and lines[i].strip():
+                html_lines.append(lines[i])
+                i += 1
+            out.append("\n".join(html_lines))
+            continue
+
+        # 10. Paragraph
+        para_lines = [line]
+        i += 1
+        while i < n and lines[i].strip():
+            nxt = lines[i]
+            if (
+                FENCE_OPEN_RE.match(nxt)
+                or ATX_HEADING_RE.match(nxt)
+                or HR_RE.match(nxt)
+                or re.match(r"^ {0,3}>", nxt)
+                or UL_ITEM_RE.match(nxt)
+                or OL_ITEM_RE.match(nxt)
+                or RAW_BLOCK_START_RE.match(nxt)
+                or (i + 1 < n and "|" in nxt and TABLE_SEP_RE.match(lines[i + 1]))
+            ):
+                break
+            para_lines.append(nxt)
+            i += 1
+        out.append(f"<p>{render_inline_gfm(' '.join(p.strip() for p in para_lines))}</p>")
+
+    return "\n".join(out)
+
+
+def render_markdown_to_sanitized_html(
+    markdown_text: str,
+    *,
+    readme_dir: Path | None = None,
+    out_dir: Path | None = None,
+    emulate_media: str | None = None,
+) -> str:
+    """Convert GFM Markdown to GitHub-sanitized HTML with trusted Primer UI structures."""
+    lines = markdown_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    seen_slugs: dict[str, int] = {}
+    sys_blocks: list[str] = []
+    raw_html = _render_blocks(lines, seen_slugs, sys_blocks)
+
+    # Pass 1: sanitize user-generated HTML & resolve <picture> media
+    sanitized = sanitize_github_html(
+        raw_html,
+        readme_dir=readme_dir,
+        out_dir=out_dir,
+        emulate_media=emulate_media,
+    )
+
+    # Also sanitize inner prose of alert/task blocks before substituting trusted wrappers
+    def restore_sys(match: re.Match[str]) -> str:
+        block = sys_blocks[int(match.group(1))]
+        if block.startswith('<div class="markdown-alert '):
+            # Sanitize everything after the trusted title paragraph
+            split_marker = "</p>"
+            pos = block.find(split_marker)
+            if pos != -1:
+                head = block[: pos + len(split_marker)]
+                tail = block[pos + len(split_marker) : -len("</div>")]
+                clean_tail = sanitize_github_html(
+                    tail,
+                    readme_dir=readme_dir,
+                    out_dir=out_dir,
+                    emulate_media=emulate_media,
+                )
+                return head + clean_tail + "</div>"
+        elif block.startswith('<li class="task-list-item">'):
+            marker = "> "
+            pos = block.find(marker, block.find("<input"))
+            if pos != -1:
+                head = block[: pos + len(marker)]
+                tail = block[pos + len(marker) : -len("</li>")]
+                clean_tail = sanitize_github_html(
+                    tail,
+                    readme_dir=readme_dir,
+                    out_dir=out_dir,
+                    emulate_media=emulate_media,
+                )
+                return head + clean_tail + "</li>"
+        return block
+
+    # Restore nested placeholders (e.g., code blocks inside alerts)
+    for _ in range(4):
+        if "<!--RC-SYS:" not in sanitized:
+            break
+        sanitized = re.sub(r"<!--RC-SYS:(\d+)-->", restore_sys, sanitized)
+
+    return sanitized
+
+
+# ---------------------------------------------------------------------------
+# STANDALONE GITHUB PRIMER v8+ HTML SHELL
+# ---------------------------------------------------------------------------
+
+
+def build_primer_html(
+    body_html: str,
+    theme_name: str,
+    readme_name: str = "README.md",
+) -> str:
+    """Wrap sanitized README body in an exact GitHub Primer v8+ standalone page."""
+    t = THEMES[theme_name]
+    title_text = f"{readme_name} — {t['label']}"
+    return f"""<!DOCTYPE html>
+<html lang="en" data-color-mode="{t['color_scheme']}" data-rc-theme="{theme_name}" data-rc-media="{t['media_emulation']}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{html.escape(title_text)}</title>
+<style id="rc-primer-v8">
+:root {{
+  color-scheme: {t['color_scheme']};
+  --bgColor-default: {t['bg_default']};
+  --bgColor-muted: {t['bg_muted']};
+  --bgColor-inset: {t['bg_inset']};
+  --borderColor-default: {t['border_default']};
+  --borderColor-muted: {t['border_muted']};
+  --fgColor-default: {t['fg_default']};
+  --fgColor-muted: {t['fg_muted']};
+  --fgColor-accent: {t['fg_accent']};
+  --fgColor-success: {t['fg_success']};
+  --fgColor-attention: {t['fg_attention']};
+  --fgColor-danger: {t['fg_danger']};
+  --fgColor-done: {t['fg_done']};
+  --code-inline-bg: {t['code_inline_bg']};
+  --kbd-bg: {t['kbd_bg']};
+}}
+* {{ box-sizing: border-box; }}
+html, body {{
+  margin: 0;
+  padding: 0;
+  background-color: var(--bgColor-default);
+  color: var(--fgColor-default);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+  font-size: 16px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}}
+.rc-page {{
+  max-width: 962px;
+  margin: 24px auto 48px;
+  padding: 0 16px;
+}}
+.rc-box {{
+  border: 1px solid var(--borderColor-default);
+  border-radius: 6px;
+  background-color: var(--bgColor-default);
+  overflow: hidden;
+}}
+.rc-box-header {{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 16px;
+  background-color: var(--bgColor-muted);
+  border-bottom: 1px solid var(--borderColor-default);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fgColor-default);
+}}
+.rc-box-meta {{
+  font-weight: 500;
+  color: var(--fgColor-muted);
+  font-size: 12px;
+}}
+/* Exact GitHub Primer v8+ 896px inner content column */
+.markdown-body {{
+  box-sizing: content-box;
+  max-width: 896px;
+  margin: 0 auto;
+  padding: 32px;
+  font-size: 16px;
+  line-height: 1.5;
+  word-wrap: break-word;
+}}
+.markdown-body > *:first-child {{ margin-top: 0 !important; }}
+.markdown-body > *:last-child {{ margin-bottom: 0 !important; }}
+.markdown-body h1, .markdown-body h2, .markdown-body h3,
+.markdown-body h4, .markdown-body h5, .markdown-body h6 {{
+  margin-top: 24px;
+  margin-bottom: 16px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--fgColor-default);
+}}
+.markdown-body h1 {{
+  font-size: 2em;
+  padding-bottom: 0.3em;
+  border-bottom: 1px solid var(--borderColor-muted);
+}}
+.markdown-body h2 {{
+  font-size: 1.5em;
+  padding-bottom: 0.3em;
+  border-bottom: 1px solid var(--borderColor-muted);
+}}
+.markdown-body h3 {{ font-size: 1.25em; }}
+.markdown-body h4 {{ font-size: 1em; }}
+.markdown-body h5 {{ font-size: 0.875em; }}
+.markdown-body h6 {{ font-size: 0.85em; color: var(--fgColor-muted); }}
+.markdown-body p, .markdown-body blockquote, .markdown-body ul,
+.markdown-body ol, .markdown-body dl, .markdown-body table,
+.markdown-body pre, .markdown-body details {{
+  margin-top: 0;
+  margin-bottom: 16px;
+}}
+.markdown-body a {{
+  color: var(--fgColor-accent);
+  text-decoration: none;
+}}
+.markdown-body a:hover {{ text-decoration: underline; }}
+.markdown-body hr {{
+  height: 0.25em;
+  padding: 0;
+  margin: 24px 0;
+  background-color: var(--borderColor-default);
+  border: 0;
+}}
+.markdown-body img {{
+  max-width: 100%;
+  height: auto;
+  box-sizing: content-box;
+  background-color: transparent;
+}}
+.markdown-body picture {{ display: inline-block; max-width: 100%; }}
+.markdown-body code, .markdown-body kbd, .markdown-body pre, .markdown-body samp {{
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+}}
+.markdown-body code {{
+  padding: 0.2em 0.4em;
+  margin: 0;
+  font-size: 85%;
+  background-color: var(--code-inline-bg);
+  border-radius: 6px;
+}}
+.markdown-body pre {{
+  padding: 16px;
+  overflow: auto;
+  font-size: 85%;
+  line-height: 1.45;
+  background-color: var(--bgColor-muted);
+  border-radius: 6px;
+  border: 1px solid var(--borderColor-muted);
+}}
+.markdown-body pre code {{
+  display: inline;
+  padding: 0;
+  margin: 0;
+  font-size: 100%;
+  background-color: transparent;
+  border: 0;
+}}
+.markdown-body kbd {{
+  display: inline-block;
+  padding: 3px 5px;
+  font-size: 11px;
+  line-height: 10px;
+  color: var(--fgColor-default);
+  vertical-align: middle;
+  background-color: var(--kbd-bg);
+  border: 1px solid var(--borderColor-default);
+  border-radius: 6px;
+  box-shadow: inset 0 -1px 0 var(--borderColor-default);
+}}
+.markdown-body blockquote {{
+  padding: 0 1em;
+  color: var(--fgColor-muted);
+  border-left: 0.25em solid var(--borderColor-default);
+  margin-left: 0;
+  margin-right: 0;
+}}
+.markdown-body ul, .markdown-body ol {{
+  padding-left: 2em;
+}}
+.markdown-body li + li {{ margin-top: 0.25em; }}
+.markdown-body li.task-list-item {{
+  list-style-type: none;
+  margin-left: -1.4em;
+}}
+.markdown-body table {{
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  overflow: auto;
+  border-spacing: 0;
+  border-collapse: collapse;
+}}
+.markdown-body table th {{ font-weight: 600; }}
+.markdown-body table th, .markdown-body table td {{
+  padding: 6px 13px;
+  border: 1px solid var(--borderColor-default);
+}}
+.markdown-body table tr {{
+  background-color: var(--bgColor-default);
+  border-top: 1px solid var(--borderColor-muted);
+}}
+.markdown-body table tr:nth-child(2n) {{
+  background-color: var(--bgColor-muted);
+}}
+.markdown-body details {{
+  padding: 8px 12px;
+  border: 1px solid var(--borderColor-muted);
+  border-radius: 6px;
+  background-color: var(--bgColor-default);
+}}
+.markdown-body details > summary {{
+  cursor: pointer;
+  font-weight: 600;
+}}
+.markdown-body details[open] > summary {{
+  margin-bottom: 10px;
+}}
+/* GitHub Alerts (Section 1.4) */
+.markdown-body .markdown-alert {{
+  padding: 8px 16px;
+  margin-bottom: 16px;
+  color: inherit;
+  border-left: 0.25em solid var(--borderColor-default);
+}}
+.markdown-body .markdown-alert > :last-child {{ margin-bottom: 0; }}
+.markdown-body .markdown-alert-title {{
+  display: flex;
+  align-items: center;
+  font-weight: 600;
+  margin-bottom: 6px;
+}}
+.markdown-body .markdown-alert-note {{ border-left-color: var(--fgColor-accent); }}
+.markdown-body .markdown-alert-note .markdown-alert-title {{ color: var(--fgColor-accent); }}
+.markdown-body .markdown-alert-note .markdown-alert-title::before {{ content: "ⓘ"; margin-right: 8px; }}
+.markdown-body .markdown-alert-tip {{ border-left-color: var(--fgColor-success); }}
+.markdown-body .markdown-alert-tip .markdown-alert-title {{ color: var(--fgColor-success); }}
+.markdown-body .markdown-alert-tip .markdown-alert-title::before {{ content: "✦"; margin-right: 8px; }}
+.markdown-body .markdown-alert-important {{ border-left-color: var(--fgColor-done); }}
+.markdown-body .markdown-alert-important .markdown-alert-title {{ color: var(--fgColor-done); }}
+.markdown-body .markdown-alert-important .markdown-alert-title::before {{ content: "◈"; margin-right: 8px; }}
+.markdown-body .markdown-alert-warning {{ border-left-color: var(--fgColor-attention); }}
+.markdown-body .markdown-alert-warning .markdown-alert-title {{ color: var(--fgColor-attention); }}
+.markdown-body .markdown-alert-warning .markdown-alert-title::before {{ content: "▲"; margin-right: 8px; }}
+.markdown-body .markdown-alert-caution {{ border-left-color: var(--fgColor-danger); }}
+.markdown-body .markdown-alert-caution .markdown-alert-title {{ color: var(--fgColor-danger); }}
+.markdown-body .markdown-alert-caution .markdown-alert-title::before {{ content: "⊘"; margin-right: 8px; }}
+.markdown-body .rc-mermaid-box {{
+  border: 1px dashed var(--borderColor-default);
+  border-radius: 6px;
+  padding: 12px;
+  margin-bottom: 16px;
+  background-color: var(--bgColor-muted);
+}}
+.markdown-body .rc-mermaid-label {{
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fgColor-muted);
+  margin-bottom: 8px;
+}}
+</style>
+</head>
+<body>
+<div class="rc-page">
+  <div class="rc-box">
+    <div class="rc-box-header">
+      <span>{html.escape(readme_name)}</span>
+      <span class="rc-box-meta">{html.escape(t['label'])} · 896px</span>
+    </div>
+    <article class="markdown-body">
+<!-- BEGIN README CONTENT -->
+{body_html}
+<!-- END README CONTENT -->
+    </article>
+  </div>
+</div>
+</body>
+</html>
+"""
+
+
+# ---------------------------------------------------------------------------
+# HEADLESS BROWSER AUTO-DETECTION & SCREENSHOT CAPTURE
+# ---------------------------------------------------------------------------
+
+
+def find_browser() -> str | None:
+    """Auto-detect headless Chromium/Edge/Chrome across Windows, macOS, and Linux."""
+    env_override = os.environ.get("REPO_CRAFT_BROWSER", "").strip()
+    if env_override.lower() == "none":
+        return None
+    if env_override and Path(env_override).exists():
+        return env_override
+
+    candidates: list[str] = []
+    if sys.platform == "win32":
+        candidates.extend(
+            [
+                r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+                r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+                r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+                os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\Edge\Application\msedge.exe"),
+                os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"),
+            ]
+        )
+        for name in ("msedge.exe", "chrome.exe", "msedge", "chrome"):
+            found = shutil.which(name)
+            if found:
+                candidates.append(found)
+    elif sys.platform == "darwin":
+        candidates.extend(
+            [
+                "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+                "/Applications/Chromium.app/Contents/MacOS/Chromium",
+            ]
+        )
+        for name in ("google-chrome", "chromium", "microsoft-edge"):
+            found = shutil.which(name)
+            if found:
+                candidates.append(found)
+    else:
+        for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge"):
+            found = shutil.which(name)
+            if found:
+                candidates.append(found)
+
+    for cand in candidates:
+        if cand and Path(cand).is_file():
+            return cand
+    return None
+
+
+def capture_html_screenshot(
+    browser: str,
+    html_path: Path,
+    png_path: Path,
+    viewport_width: int = 1280,
+    viewport_height: int = 1600,
+    timeout_sec: int = 30,
+) -> bool:
+    """Capture a headless browser screenshot with an auto-cleaned temporary profile dir."""
+    file_url = html_path.resolve().as_uri()
+    png_abs = png_path.resolve()
+    png_abs.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="rc-preview-") as profile_dir:
+        for headless_flag in ("--headless=new", "--headless"):
+            if png_abs.exists():
+                png_abs.unlink()
+            cmd = [
+                browser,
+                headless_flag,
+                "--disable-gpu",
+                "--no-sandbox",
+                "--disable-extensions",
+                "--disable-background-networking",
+                "--disable-sync",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--hide-scrollbars",
+                "--force-device-scale-factor=1",
+                f"--window-size={viewport_width},{viewport_height}",
+                f"--user-data-dir={profile_dir}",
+                f"--screenshot={png_abs}",
+                file_url,
+            ]
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=timeout_sec,
+                    check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            if proc.returncode == 0 and png_abs.is_file() and png_abs.stat().st_size > 0:
+                return True
+    return False
+
+
+# ---------------------------------------------------------------------------
+# ORCHESTRATION & CLI
+# ---------------------------------------------------------------------------
+
+
+def render_preview(
+    readme_path: Path,
+    out_dir: Path,
+    themes: list[str],
+    *,
+    screenshot: bool = False,
+    viewport_height: int = 1600,
+) -> dict[str, dict[str, Any]]:
+    """Render standalone HTML (and optional PNG screenshots) for each requested theme."""
+    if not readme_path.is_file():
+        raise FileNotFoundError(f"README file not found: {readme_path}")
+
+    markdown_text = readme_path.read_text(encoding="utf-8", errors="replace")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    vh = max(600, min(3200, int(viewport_height)))
+
+    browser = find_browser() if screenshot else None
+    if screenshot and not browser:
+        raise RuntimeError(
+            "Headless screenshot requested (--screenshot), but no Chrome/Edge/Chromium binary was found."
+        )
+
+    results: dict[str, dict[str, Any]] = {}
+    for theme in themes:
+        if theme not in THEMES:
+            raise ValueError(f"Unknown theme: {theme!r}. Valid themes: {', '.join(THEMES)}")
+        t_cfg = THEMES[theme]
+        body_html = render_markdown_to_sanitized_html(
+            markdown_text,
+            readme_dir=readme_path.parent,
+            out_dir=out_dir,
+            emulate_media=t_cfg["media_emulation"],
+        )
+        full_html = build_primer_html(body_html, theme, readme_name=readme_path.name)
+        html_out = out_dir / f"preview-{theme}.html"
+        html_out.write_text(full_html, encoding="utf-8")
+
+        entry: dict[str, Any] = {"html": html_out, "png": None}
+        if screenshot and browser:
+            png_out = out_dir / f"preview-{theme}.png"
+            ok = capture_html_screenshot(
+                browser=browser,
+                html_path=html_out,
+                png_path=png_out,
+                viewport_width=1280,
+                viewport_height=vh,
+            )
+            if not ok:
+                raise RuntimeError(f"Headless browser failed to capture screenshot: {png_out}")
+            entry["png"] = png_out
+        results[theme] = entry
+
+    return results
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="preview_render.py",
+        description="Render a README.md into GitHub Primer v8+ standalone HTML and optional headless screenshots.",
+    )
+    parser.add_argument("readme_path", help="Path to the README.md file to preview.")
+    parser.add_argument(
+        "--out-dir",
+        default=".repo-craft-preview",
+        help="Output directory for preview HTML/PNG files (default: .repo-craft-preview).",
+    )
+    parser.add_argument(
+        "--themes",
+        default="light,dark",
+        help=f"Comma-separated themes to render (choices: {', '.join(THEMES)}; default: light,dark).",
+    )
+    parser.add_argument(
+        "--screenshot",
+        action="store_true",
+        help="Capture PNG screenshots via auto-detected headless Edge/Chrome.",
+    )
+    parser.add_argument(
+        "--viewport-height",
+        type=int,
+        default=1600,
+        help="Screenshot viewport height in px, up to 3200 (default: 1600).",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    themes = [t.strip().lower() for t in args.themes.split(",") if t.strip()]
+    if not themes:
+        parser.error("--themes must specify at least one theme")
+
+    results = render_preview(
+        readme_path=Path(args.readme_path),
+        out_dir=Path(args.out_dir),
+        themes=themes,
+        screenshot=args.screenshot,
+        viewport_height=args.viewport_height,
+    )
+    for theme, info in results.items():
+        html_p: Path = info["html"]
+        line = f"[{theme}] HTML: {html_p}"
+        if info["png"] is not None:
+            png_p: Path = info["png"]
+            extra = f" ({png_p.stat().st_size / 1024:.1f} KB"
+            if HAS_PIL:
+                with Image.open(png_p) as im:
+                    extra += f", {im.width}x{im.height}"
+            extra += ")"
+            line += f" | PNG: {png_p}{extra}"
+        print(line)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

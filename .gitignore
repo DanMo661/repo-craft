@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+
+# Local preview / scratch outputs
+.repo-craft-preview/
+preview-out/
+scratch/
+*.tmp
+*.log
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Headless browser profiles
+tools/cdp-profile*/
+cdp-profile*/
