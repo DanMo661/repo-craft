@@ -118,7 +118,7 @@ python -B scripts/preview_render.py README.md --themes light,dark,desync --scree
 
 ## 不适用场景（Non-Goals）
 
-- **个人 GitHub Profile（`<username>/<username>`）主页**：v0.1 不覆盖，当前专注单项目仓库展示面。
+- **个人 GitHub Profile（`<username>/<username>`）主页**：当前版本不覆盖，专注单项目仓库展示面。
 - **多页完整文档站**：长篇 API 手册与教程请交给 VitePress、Docusaurus、MkDocs 或 Mintlify，`repo-craft` 只负责把根目录 README 做成精炼入口并外链文档站。
 - **无图形环境自动录屏 GUI 应用**：在缺少运行中桌面/浏览器界面的无头环境下，不会编造假界面图，而是输出精确的 `2×` Retina 截图规格清单交由作者补拍。
 - **静默修改远端仓库配置**：绝不擅自执行 `gh repo edit`、上传 Social Preview 或 `git push`，所有远端改动均由用户手动确认执行。

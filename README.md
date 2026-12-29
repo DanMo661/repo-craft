@@ -118,7 +118,7 @@ Full cross-archetype tables live in [`references/benchmark-summary.md`](referenc
 
 ## Non-Goals (When NOT to Use This)
 
-- **Personal GitHub Profile (`<username>/<username>`) pages:** Out of scope for v0.1; `repo-craft` targets single-project repositories only.
+- **Personal GitHub Profile (`<username>/<username>`) pages:** Out of scope for the current release; `repo-craft` targets single-project repositories only.
 - **Multi-page documentation sites:** Use VitePress, Docusaurus, MkDocs, or Mintlify for full API manuals — `repo-craft` keeps root `README.md` short and links out to docs.
 - **Automated live GUI screen capture:** In headless setups without a running desktop app, `repo-craft` will not invent fake UI mockups; it outputs an exact `2×` Retina capture spec for the author.
 - **Silent remote GitHub mutations:** `repo-craft` never runs `gh repo edit`, uploads Social Previews, or pushes commits automatically.
