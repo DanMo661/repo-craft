@@ -399,6 +399,54 @@ CLI tool for repository checks.
             self.assertNotIn("external_secret_dir", vis6_corrupt[0].message)
             self.assertNotIn(str(ext_dir), vis6_corrupt[0].message)
 
+    def test_rc_vis_006_directory_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            sp_dir = root / "assets"
+            sp_dir.mkdir()
+            readme = root / "README.md"
+            readme.write_text("# Tool\n\nSimple CLI utility.\n\n```bash\ntool run\n```\n", encoding="utf-8")
+
+            report = auditor.audit_readme(readme, repo_root=root, social_preview_path=sp_dir)
+            vis6 = _findings_for(report, "RC-VIS-006")
+            self.assertEqual(len(vis6), 1)
+            self.assertEqual(vis6[0].severity, "ERROR")
+            self.assertEqual(vis6[0].file, "assets")
+            self.assertIn("is a directory, not an image file", vis6[0].message)
+            self.assertFalse(report.summary["passed"])
+
+            ext_sp_dir = Path(tmp) / "outside_preview_dir"
+            ext_sp_dir.mkdir()
+            script = str(SCRIPTS_DIR / "audit_readme.py")
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    script,
+                    str(readme),
+                    "--repo-root",
+                    str(root),
+                    "--check-social-preview",
+                    str(ext_sp_dir),
+                    "--format",
+                    "json",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+            )
+            self.assertEqual(res.returncode, 1)
+            payload = json.loads(res.stdout)
+            vis6_cli = [f for f in payload["findings"] if f["rule_id"] == "RC-VIS-006"]
+            self.assertEqual(len(vis6_cli), 1)
+            self.assertEqual(vis6_cli[0]["severity"], "ERROR")
+            self.assertEqual(vis6_cli[0]["file"], "outside_preview_dir")
+            self.assertIn("is a directory, not an image file: outside_preview_dir.", vis6_cli[0]["message"])
+            self.assertNotIn(tmp.replace("\\", "/"), res.stdout)
+            self.assertNotIn(str(Path(tmp)), res.stdout)
+
 
 class TestSvgRules(unittest.TestCase):
     def test_rc_svg_001_inline_svg_caught_and_code_block_ignored(self) -> None:
@@ -930,6 +978,61 @@ tool run
             self.assertTrue(all(f.severity == "ERROR" for f in lnk2))
             self.assertTrue(any("README.md#does-not-exist" in f.message for f in lnk2))
             self.assertTrue(any("./README.md#also-missing" in f.message for f in lnk2))
+
+    def test_rc_lnk_002_cross_file_markdown_anchors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            docs = root / "docs"
+            docs.mkdir()
+            (docs / "guide.md").write_text(
+                """# User Guide
+
+## Install
+
+Run `pip install demo`.
+
+## Install
+
+Duplicate section heading.
+
+<a id="custom-anchor"></a>
+<a name="legacy-anchor"></a>
+
+```markdown
+## Fake Heading Inside Code
+```
+""",
+                encoding="utf-8",
+            )
+            src = root / "src"
+            src.mkdir()
+            (src / "main.py").write_text("print('ok')\n", encoding="utf-8")
+
+            readme = root / "README.md"
+            readme.write_text(
+                """# Tool
+
+CLI tool description.
+
+[ok](docs/guide.md#install) · [dup](docs/guide.md#install-1) · [custom](docs/guide.md#custom-anchor) · [legacy](docs/guide.md#legacy-anchor)
+[broken](docs/guide.md#nonexistent-section) · [code-fake](docs/guide.md#fake-heading-inside-code)
+[source-line](src/main.py#L1)
+""",
+                encoding="utf-8",
+            )
+            orig_parse = auditor.parse_markdown
+            with mock.patch.object(auditor, "parse_markdown", wraps=orig_parse) as spy_parse:
+                report = auditor.audit_readme(readme, repo_root=root, archetype="cli")
+                # Parsed README.md once and docs/guide.md once (cached for all 6 links)
+                self.assertEqual(spy_parse.call_count, 2)
+
+            lnk2 = _findings_for(report, "RC-LNK-002")
+            self.assertEqual(len(lnk2), 2)
+            self.assertTrue(all(f.severity == "ERROR" for f in lnk2))
+            self.assertTrue(any("docs/guide.md#nonexistent-section" in f.message for f in lnk2))
+            self.assertTrue(any("docs/guide.md#fake-heading-inside-code" in f.message for f in lnk2))
+            self.assertFalse(any("docs/guide.md#install" in f.message for f in lnk2))
+            self.assertFalse(any("src/main.py#L1" in f.message for f in lnk2))
 
     def test_rc_lay_001_badge_bloat_wall_mixed_styles_and_vanity(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1488,6 +1591,95 @@ tool run
             self.assertEqual(lic_bad[0].severity, "ERROR")
             self.assertIn("GPL-3.0", lic_bad[0].message)
 
+    def test_license_mismatch_manifest_cross_check(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "LICENSE").write_text(MIT_LICENSE_TEXT, encoding="utf-8")
+            readme = root / "README.md"
+            readme.write_text(
+                """# ManifestTool
+
+CLI tool description.
+
+```bash
+manifesttool check
+```
+
+## License
+
+MIT License
+""",
+                encoding="utf-8",
+            )
+
+            # 1) package.json conflicts (GPL-3.0 vs MIT) -> TD-T3-LICENSE-MISMATCH ERROR
+            pkg = root / "package.json"
+            pkg.write_text(json.dumps({"name": "manifesttool", "license": "GPL-3.0"}), encoding="utf-8")
+            rep_pkg_bad = auditor.audit_readme(readme, repo_root=root, archetype="cli")
+            lic_pkg_bad = _findings_for(rep_pkg_bad, "TD-T3-LICENSE-MISMATCH")
+            self.assertEqual(len(lic_pkg_bad), 1)
+            self.assertEqual(lic_pkg_bad[0].severity, "ERROR")
+            self.assertIn("package.json", lic_pkg_bad[0].message)
+            self.assertIn("GPL-3.0", lic_pkg_bad[0].message)
+            self.assertFalse(rep_pkg_bad.summary["passed"])
+
+            # Matching package.json ("MIT") -> passes
+            pkg.write_text(json.dumps({"name": "manifesttool", "license": "MIT"}), encoding="utf-8")
+            rep_pkg_ok = auditor.audit_readme(readme, repo_root=root, archetype="cli")
+            self.assertEqual(_findings_for(rep_pkg_ok, "TD-T3-LICENSE-MISMATCH"), [])
+            self.assertTrue(rep_pkg_ok.summary["passed"])
+            pkg.unlink()
+
+            # 2) pyproject.toml license = "..." and [project.license] text = "..."
+            pyproject = root / "pyproject.toml"
+            pyproject.write_text('[project]\nname = "manifesttool"\nlicense = "GPL-3.0"\n', encoding="utf-8")
+            rep_py_bad = auditor.audit_readme(readme, repo_root=root, archetype="cli")
+            lic_py_bad = _findings_for(rep_py_bad, "TD-T3-LICENSE-MISMATCH")
+            self.assertEqual(len(lic_py_bad), 1)
+            self.assertEqual(lic_py_bad[0].severity, "ERROR")
+            self.assertIn("pyproject.toml", lic_py_bad[0].message)
+
+            pyproject.write_text(
+                '[project]\nname = "manifesttool"\n\n[project.license]\ntext = "Apache-2.0"\n',
+                encoding="utf-8",
+            )
+            rep_py_tbl_bad = auditor.audit_readme(readme, repo_root=root, archetype="cli")
+            lic_py_tbl_bad = _findings_for(rep_py_tbl_bad, "TD-T3-LICENSE-MISMATCH")
+            self.assertEqual(len(lic_py_tbl_bad), 1)
+            self.assertIn("pyproject.toml", lic_py_tbl_bad[0].message)
+            self.assertIn("APACHE-2.0", lic_py_tbl_bad[0].message)
+
+            pyproject.write_text(
+                '[project]\nname = "manifesttool"\n\n[project.license]\ntext = "MIT"\n',
+                encoding="utf-8",
+            )
+            rep_py_ok = auditor.audit_readme(readme, repo_root=root, archetype="cli")
+            self.assertEqual(_findings_for(rep_py_ok, "TD-T3-LICENSE-MISMATCH"), [])
+            pyproject.unlink()
+
+            # 3) Cargo.toml license = "..." (conflict & dual-license match)
+            cargo = root / "Cargo.toml"
+            cargo.write_text('[package]\nname = "manifesttool"\nlicense = "GPL-3.0"\n', encoding="utf-8")
+            rep_cargo_bad = auditor.audit_readme(readme, repo_root=root, archetype="cli")
+            lic_cargo_bad = _findings_for(rep_cargo_bad, "TD-T3-LICENSE-MISMATCH")
+            self.assertEqual(len(lic_cargo_bad), 1)
+            self.assertEqual(lic_cargo_bad[0].severity, "ERROR")
+            self.assertIn("Cargo.toml", lic_cargo_bad[0].message)
+
+            cargo.write_text('[package]\nname = "manifesttool"\nlicense = "MIT OR Apache-2.0"\n', encoding="utf-8")
+            rep_cargo_ok = auditor.audit_readme(readme, repo_root=root, archetype="cli")
+            self.assertEqual(_findings_for(rep_cargo_ok, "TD-T3-LICENSE-MISMATCH"), [])
+
+            # 4) Python 3.10 TOML fallback (when tomllib is None)
+            cargo.write_text('[package]\nname = "manifesttool"\nlicense = "GPL-3.0" # comment\n', encoding="utf-8")
+            pyproject.write_text('[project]\nname = "manifesttool"\nlicense = { text = "GPL-3.0" }\n', encoding="utf-8")
+            with mock.patch.object(auditor, "tomllib", None):
+                rep_fb = auditor.audit_readme(readme, repo_root=root, archetype="cli")
+            lic_fb = _findings_for(rep_fb, "TD-T3-LICENSE-MISMATCH")
+            self.assertEqual(len(lic_fb), 2)
+            self.assertTrue(any("pyproject.toml" in f.message for f in lic_fb))
+            self.assertTrue(any("Cargo.toml" in f.message for f in lic_fb))
+
     def test_zh_concise_why_calibration(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1703,6 +1895,53 @@ clidemo README.md
                 )
                 self.assertEqual(res_ok.returncode, 0, res_ok.stderr + res_ok.stdout)
                 self.assertIn("Score: 100/100", res_ok.stdout)
+
+    def test_cli_unrelated_repo_root_sanitizes_readme_path(self) -> None:
+        script = str(SCRIPTS_DIR / "audit_readme.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            readme_dir = Path(tmp) / "secret_host_folder"
+            readme_dir.mkdir()
+            other_root = Path(tmp) / "unrelated_repo"
+            other_root.mkdir()
+            readme = readme_dir / "README.md"
+            readme.write_text(
+                """# OutsideTool
+
+CLI tool outside the repo root.
+
+```bash
+outsidetool run
+```
+
+#### Skipped Heading Warning
+""",
+                encoding="utf-8",
+            )
+
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    script,
+                    str(readme),
+                    "--repo-root",
+                    str(other_root),
+                    "--format",
+                    "json",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+            payload = json.loads(res.stdout)
+            self.assertEqual(payload["readme"], "README.md")
+            self.assertEqual(len(payload["findings"]), 1)
+            self.assertEqual(payload["findings"][0]["file"], "README.md")
+            self.assertNotIn("secret_host_folder", res.stdout)
+            self.assertNotIn(Path(tmp).drive, res.stdout)
+            self.assertNotIn("/Users", res.stdout)
 
 
 if __name__ == "__main__":

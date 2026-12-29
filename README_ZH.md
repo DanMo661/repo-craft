@@ -12,7 +12,7 @@
   <strong>把原始代码仓库打磨成明暗自适应、代码可校验的开源项目门面。</strong>
 </p>
 
-[![Version](https://img.shields.io/badge/version-0.1.0-c2590a?style=flat-square)](SKILL.md)
+[![Version](https://img.shields.io/badge/version-0.2.0-c2590a?style=flat-square)](SKILL.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-1a7f37?style=flat-square)](LICENSE)
 [![Standard: Agent Skills](https://img.shields.io/badge/standard-Agent%20Skills-1f2328?style=flat-square)](https://agentskills.io)
 [![Audit Rules](https://img.shields.io/badge/audit%20rules-54-59636e?style=flat-square)](scripts/audit_readme.py)
@@ -143,7 +143,7 @@ repo-craft/
 │   ├── audit_readme.py              # 54 条确定性 README 与视觉审计脚本
 │   ├── gen_assets.py                # 明暗 SVG Banner、终端卡片与 1280x640 社交预览图
 │   └── preview_render.py            # GitHub 过滤同构 Primer v8+ 三主题预览与截图
-├── tests/                           # 55 组含反向用例的单元测试
+├── tests/                           # 65 组含反向用例的单元测试
 ├── research/                        # 148 仓原始 JSON 数据、采集脚本与 4 份深度报告
 ├── assets/                          # 本仓库自用 Banner、终端卡片与 social-preview.png
 ├── README.md                        # 英文主文档
@@ -151,7 +151,7 @@ repo-craft/
 └── LICENSE                          # MIT
 ```
 
-运行全套自测（`55` 项测试）：
+运行全套自测（`65` 项测试）：
 
 ```bash
 python -B -m unittest discover -s tests -v

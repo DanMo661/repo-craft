@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
@@ -1526,8 +1527,13 @@ def find_browser() -> str | None:
     env_override = os.environ.get("REPO_CRAFT_BROWSER", "").strip()
     if env_override.lower() == "none":
         return None
-    if env_override and Path(env_override).exists():
-        return env_override
+    if env_override:
+        if Path(env_override).is_file():
+            return env_override
+        print(
+            f"Warning: REPO_CRAFT_BROWSER={env_override!r} is not a valid file; falling back to auto-detection.",
+            file=sys.stderr,
+        )
 
     candidates: list[str] = []
     if sys.platform == "win32":
@@ -1622,6 +1628,57 @@ def capture_html_screenshot(
 # ---------------------------------------------------------------------------
 
 
+def _has_control_garbage(text: str) -> bool:
+    for ch in text:
+        code = ord(ch)
+        if code < 32 and ch not in ("\n", "\r", "\t"):
+            return True
+        if 0x7F <= code <= 0x9F:
+            return True
+        if code in (0xFFFE, 0xFFFF, 0xFFFD) or 0xD800 <= code <= 0xDFFF:
+            return True
+    return False
+
+
+def _read_markdown_text(path: Path) -> str:
+    """Read Markdown safely across UTF-8, UTF-8-BOM, and UTF-16 LE/BE BOM while rejecting binary files."""
+    raw = path.read_bytes()
+    if not raw:
+        return ""
+
+    if raw.startswith(b"\xef\xbb\xbf"):
+        if b"\x00" in raw:
+            raise ValueError(f"{path.name} appears to be a binary or non-UTF-8 file.")
+        try:
+            return raw.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"{path.name} appears to be a binary or non-UTF-8 file.") from exc
+
+    if raw.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        raise ValueError(f"{path.name} appears to be a binary or non-UTF-8 file.")
+
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            text = raw.decode("utf-16")
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"{path.name} appears to be a binary or non-UTF-8 file.") from exc
+        if (
+            _has_control_garbage(text)
+            or (len(text) < 2 and not text.isascii())
+            or any(unicodedata.category(ch) in ("Cn", "Cs") for ch in text)
+        ):
+            raise ValueError(f"{path.name} appears to be a binary or non-UTF-8 file.")
+        return text
+
+    if b"\x00" in raw:
+        raise ValueError(f"{path.name} appears to be a binary or non-UTF-8 file.")
+
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"{path.name} appears to be a binary or non-UTF-8 file.") from exc
+
+
 def render_preview(
     readme_path: Path,
     out_dir: Path,
@@ -1631,6 +1688,7 @@ def render_preview(
     viewport_height: int = 1600,
 ) -> dict[str, dict[str, Any]]:
     """Render standalone HTML (and optional PNG screenshots) for each requested theme."""
+    themes = list(dict.fromkeys(t.strip().lower() for t in themes if t and t.strip()))
     if not themes:
         raise ValueError("--themes must specify at least one theme.")
     for theme in themes:
@@ -1639,7 +1697,7 @@ def render_preview(
     if not readme_path.is_file():
         raise FileNotFoundError(f"README file not found: {readme_path}")
 
-    markdown_text = readme_path.read_text(encoding="utf-8", errors="replace")
+    markdown_text = _read_markdown_text(readme_path)
     out_dir.mkdir(parents=True, exist_ok=True)
     raw_vh = int(viewport_height)
     vh = max(600, min(3200, raw_vh))
@@ -1723,7 +1781,7 @@ def main(argv: list[str] | None = None) -> int:
                 stream.reconfigure(encoding="utf-8", errors="replace")
     parser = build_parser()
     args = parser.parse_args(argv)
-    themes = [t.strip().lower() for t in args.themes.split(",") if t.strip()]
+    themes = list(dict.fromkeys(t.strip().lower() for t in args.themes.split(",") if t.strip()))
     if not themes:
         print("Error: --themes must specify at least one theme.", file=sys.stderr)
         return 2

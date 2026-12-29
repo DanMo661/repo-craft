@@ -12,7 +12,7 @@
   <strong>Turn raw codebases into dark-mode-safe, code-verified GitHub storefronts.</strong>
 </p>
 
-[![Version](https://img.shields.io/badge/version-0.1.0-c2590a?style=flat-square)](SKILL.md)
+[![Version](https://img.shields.io/badge/version-0.2.0-c2590a?style=flat-square)](SKILL.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-1a7f37?style=flat-square)](LICENSE)
 [![Standard: Agent Skills](https://img.shields.io/badge/standard-Agent%20Skills-1f2328?style=flat-square)](https://agentskills.io)
 [![Audit Rules](https://img.shields.io/badge/audit%20rules-54-59636e?style=flat-square)](scripts/audit_readme.py)
@@ -143,7 +143,7 @@ repo-craft/
 │   ├── audit_readme.py              # 54-rule deterministic README & storefront auditor
 │   ├── gen_assets.py                # Banner SVG pair, terminal SVG card, 1280x640 PNG OG
 │   └── preview_render.py            # Sanitized Primer v8+ Light/Dark/Desync renderer
-├── tests/                           # 55 reverse-tested unittest cases
+├── tests/                           # 65 reverse-tested unittest cases
 ├── research/                        # Raw 148-repo JSON dataset, miners, 4 deep reports
 ├── assets/                          # Dogfooded banners, terminal card, social-preview.png
 ├── README.md                        # English documentation
@@ -151,7 +151,7 @@ repo-craft/
 └── LICENSE                          # MIT
 ```
 
-Run the full self-test suite (`55` tests):
+Run the full self-test suite (`65` tests):
 
 ```bash
 python -B -m unittest discover -s tests -v

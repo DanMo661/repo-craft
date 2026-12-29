@@ -20,7 +20,7 @@ compatibility: >
   crisp 1280x640 PNG Social Preview and Light/Dark render screenshots.
 metadata:
   author: DanMo661
-  version: "0.1.0"
+  version: "0.2.0"
 ---
 
 # repo-craft — Evidence-First GitHub Storefront Engine

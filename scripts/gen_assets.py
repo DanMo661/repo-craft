@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
@@ -172,6 +173,7 @@ PRESETS: dict[str, dict[str, Any]] = {
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 XML_INVALID_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 HEX_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+BANNER_PREFIX_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
 def xml_escape(text: str) -> str:
@@ -236,14 +238,22 @@ def get_palette(preset: str, theme: str, accent: str | None = None) -> dict[str,
 
 
 def visual_units(text: str) -> float:
-    """Estimate character width units (wide CJK/emoji = 1.75, ASCII = 1.0)."""
+    """Estimate character width units for proportional, bold uppercase, and CJK display text."""
     total = 0.0
     for ch in text:
-        if ord(ch) > 0x2E7F:
-            total += 1.75
-        elif ch in "ilIjt1.,;:'!| ":
+        if ord(ch) > 0x2E7F or unicodedata.east_asian_width(ch) in ("W", "F"):
+            total += 1.95
+        elif ch in "WM":
+            total += 1.65
+        elif ch in "@%":
+            total += 1.5
+        elif ch in "IJL":
+            total += 0.65
+        elif "A" <= ch <= "Z":
+            total += 1.22
+        elif ch in "iljt1.,;:'!| ":
             total += 0.52
-        elif ch in "mwMW@#%&":
+        elif ch in "mw#&":
             total += 1.25
         else:
             total += 1.0
@@ -804,12 +814,31 @@ def _safe_relative_posix(
     return file_path.name
 
 
+def _validate_banner_prefix(raw_prefix: str) -> str:
+    prefix = raw_prefix.strip()
+    if not prefix:
+        return "banner"
+    if (
+        "/" in prefix
+        or "\\" in prefix
+        or ".." in prefix
+        or "\x00" in prefix
+        or prefix in (".", "..")
+        or Path(prefix).name != prefix
+        or not BANNER_PREFIX_RE.match(prefix)
+    ):
+        raise ValueError(
+            f"Invalid --prefix {raw_prefix!r}: must be a plain filename stem without path separators or '..'."
+        )
+    return prefix
+
+
 def cmd_banner(args: argparse.Namespace) -> int:
     title = _validate_non_empty_title(args.title)
+    prefix = _validate_banner_prefix(args.prefix)
     _warn_extra_tags(args.tag)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    prefix = args.prefix.strip() or "banner"
     light_path = out_dir / f"{prefix}-light.svg"
     dark_path = out_dir / f"{prefix}-dark.svg"
 
@@ -858,26 +887,65 @@ def cmd_banner(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 
 
+def _mono_cols(ch: str) -> int:
+    """Return monospace display column width for a character (East Asian W/F = 2, others = 1)."""
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+
+
+def _mono_width(text: str) -> int:
+    """Return total monospace display columns for a string."""
+    return sum(_mono_cols(ch) for ch in text)
+
+
+def _slice_by_cols(text: str, max_cols: int) -> tuple[str, str]:
+    """Split text at the largest prefix whose display columns <= max_cols."""
+    cols = 0
+    split_idx = 0
+    for idx, ch in enumerate(text):
+        w = _mono_cols(ch)
+        if cols + w > max_cols:
+            break
+        cols += w
+        split_idx = idx + 1
+    if split_idx == 0 and text:
+        split_idx = 1
+    return text[:split_idx], text[split_idx:]
+
+
+def _find_space_break(fit: str, min_cols: int) -> int:
+    """Return rightmost space index in fit at >= min_cols display columns, or -1."""
+    cols = 0
+    last_space = -1
+    for idx, ch in enumerate(fit):
+        if ch == " " and cols >= min_cols:
+            last_space = idx
+        cols += _mono_cols(ch)
+    return last_space
+
+
 def _wrap_mono_line(line: str, max_cols: int) -> list[str]:
-    """Wrap overly long terminal lines cleanly without clipping."""
+    """Wrap overly long terminal lines cleanly by monospace display columns without clipping."""
     if not line:
         return [""]
-    if len(line) <= max_cols:
+    if _mono_width(line) <= max_cols:
         return [line]
     chunks: list[str] = []
     remaining = line
-    while len(remaining) > max_cols:
-        # Prefer breaking on whitespace near the right edge
-        split_at = remaining.rfind(" ", max(1, max_cols // 2), max_cols + 1)
-        if split_at == -1:
-            chunks.append(remaining[: max_cols - 1] + "\\")
-            remaining = "  " + remaining[max_cols - 1 :]
-        else:
-            chunks.append(remaining[:split_at])
-            remaining = "  " + remaining[split_at + 1 :]
+    while _mono_width(remaining) > max_cols:
         if len(chunks) >= 6:
-            chunks.append(remaining[: max_cols - 3] + "...")
+            head, _ = _slice_by_cols(remaining, max(1, max_cols - 3))
+            chunks.append(head + "...")
             return chunks
+
+        fit, rest = _slice_by_cols(remaining, max_cols)
+        split_at = _find_space_break(fit, max(1, max_cols // 2))
+        if split_at != -1:
+            chunks.append(remaining[:split_at])
+            tail = remaining[split_at + 1 :].lstrip(" ")
+        else:
+            chunks.append(fit)
+            tail = rest.lstrip(" ") if rest.startswith(" ") else rest
+        remaining = ("  " + tail) if tail else ""
     if remaining:
         chunks.append(remaining)
     return chunks
@@ -986,7 +1054,7 @@ def build_terminal_svg(
 ) -> str:
     w = max(480, min(1400, int(width)))
     pad_x = 24
-    max_cols = max(32, int((w - pad_x * 2) / 8.2))
+    max_cols = max(32, int((w - pad_x * 2) / 8.6))
     max_rendered_rows = 28
     max_bytes = 15_000
     trunc_row = ("out", "... (output truncated)", "#7d8590")
@@ -1049,6 +1117,9 @@ def cmd_terminal(args: argparse.Namespace) -> int:
             raise FileNotFoundError(f"Output file not found: {out_file}")
         output_text = _read_text_auto_encoding(out_file)
 
+    if args.width < 480 or args.width > 1400:
+        print(f"Warning: clamping --width {args.width} to range [480, 1400].", file=sys.stderr)
+
     svg = build_terminal_svg(
         title=args.title,
         cmd=args.cmd,
@@ -1072,8 +1143,13 @@ def find_browser() -> str | None:
     env_override = os.environ.get("REPO_CRAFT_BROWSER", "").strip()
     if env_override.lower() == "none":
         return None
-    if env_override and Path(env_override).exists():
-        return env_override
+    if env_override:
+        if Path(env_override).is_file():
+            return env_override
+        print(
+            f"Warning: REPO_CRAFT_BROWSER={env_override!r} is not a valid file; falling back to auto-detection.",
+            file=sys.stderr,
+        )
 
     candidates: list[str] = []
     if sys.platform == "win32":

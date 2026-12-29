@@ -35,6 +35,11 @@ from urllib.parse import parse_qs, unquote, urlparse
 import xml.etree.ElementTree as ET
 
 try:
+    import tomllib  # type: ignore
+except ImportError:  # pragma: no cover - Python 3.10 fallback
+    tomllib = None  # type: ignore
+
+try:
     from PIL import Image  # type: ignore
 
     HAS_PIL = True
@@ -748,7 +753,7 @@ def _rel_display(path: Path, repo_root: Path) -> str:
     try:
         return path.resolve().relative_to(repo_root.resolve()).as_posix()
     except ValueError:
-        return path.as_posix()
+        return path.name or path.resolve().name
 
 
 def _parse_srcset_urls(srcset: str) -> list[str]:
@@ -2287,11 +2292,20 @@ def check_visual(
 
     # RC-VIS-006: Optional Social Preview Verification (--check-social-preview)
     if social_preview_path is not None:
-        try:
-            sp_disp = social_preview_path.resolve().relative_to(repo_root.resolve()).as_posix()
-        except ValueError:
-            sp_disp = social_preview_path.name
-        if not social_preview_path.is_file():
+        sp_disp = _rel_display(social_preview_path, repo_root)
+        if social_preview_path.is_dir():
+            findings.append(
+                Finding(
+                    rule_id="RC-VIS-006",
+                    severity="ERROR",
+                    file=sp_disp,
+                    line=1,
+                    message=f"Social preview path is a directory, not an image file: {sp_disp}.",
+                    fix_hint="Pass a 1280x640 opaque PNG file path (e.g., assets/social-preview.png), not a directory.",
+                    auto_fixable=False,
+                )
+            )
+        elif not social_preview_path.is_file():
             findings.append(
                 Finding(
                     rule_id="RC-VIS-006",
@@ -2674,10 +2688,11 @@ def _validate_anchor_target(
     frag: str,
     raw_url: str,
     line_no: int,
-    parsed: ParsedMarkdown,
+    valid_anchors: set[str],
     readme_disp: str,
     seen_lnk2: set[tuple[str, int]],
     findings: list[Finding],
+    target_disp: Optional[str] = None,
 ) -> None:
     if re.match(r"^gh-(?:dark|light)-mode-only$", frag, re.IGNORECASE):
         return  # Reported by RC-VIS-002
@@ -2685,24 +2700,52 @@ def _validate_anchor_target(
         return
     frag_norm = frag.lower()
     if (
-        frag not in parsed.valid_anchors
-        and frag_norm not in parsed.valid_anchors
-        and frag_norm.lstrip("-") not in parsed.valid_anchors
+        frag not in valid_anchors
+        and frag_norm not in valid_anchors
+        and frag_norm.lstrip("-") not in valid_anchors
     ):
         key = (raw_url, line_no)
         if key not in seen_lnk2:
             seen_lnk2.add(key)
+            if target_disp is not None:
+                msg = (
+                    f"Broken anchor link '{raw_url}' "
+                    f"(no matching heading or HTML id/name in '{target_disp}')."
+                )
+            else:
+                msg = (
+                    f"Broken internal anchor link '{raw_url}' "
+                    "(no matching heading or HTML id/name)."
+                )
             findings.append(
                 Finding(
                     rule_id="RC-LNK-002",
                     severity="ERROR",
                     file=readme_disp,
                     line=line_no,
-                    message=f"Broken internal anchor link '{raw_url}' (no matching heading or HTML id/name).",
+                    message=msg,
                     fix_hint="Update the fragment to match an existing heading slug or add an explicit <a id=\"...\">.",
                     auto_fixable=False,
                 )
             )
+
+
+def _get_markdown_anchors(
+    target_path: Path,
+    cache: dict[Path, Optional[set[str]]],
+) -> Optional[set[str]]:
+    """Parse and cache valid GitHub anchor slugs and HTML id/name anchors for a Markdown file."""
+    resolved = target_path.resolve()
+    if resolved in cache:
+        return cache[resolved]
+    try:
+        raw_text = _read_readme_text(resolved)
+    except ReadmeDecodeError:
+        cache[resolved] = None
+        return None
+    parsed_target = parse_markdown(raw_text)
+    cache[resolved] = parsed_target.valid_anchors
+    return parsed_target.valid_anchors
 
 
 def check_links(
@@ -2714,6 +2757,9 @@ def check_links(
     findings: list[Finding] = []
     readme_dir = readme_path.parent
     readme_resolved = readme_path.resolve()
+    anchor_cache: dict[Path, Optional[set[str]]] = {
+        readme_resolved: parsed.valid_anchors,
+    }
 
     # Collect all targets (links + images) for RC-LNK-001, RC-LNK-002, RC-LNK-003
     all_targets: list[tuple[str, int, str]] = []
@@ -2769,7 +2815,7 @@ def check_links(
         if u.startswith("#"):
             frag = unquote(u[1:]).strip()
             _validate_anchor_target(
-                frag, u, line_no, parsed, readme_disp, seen_lnk2, findings
+                frag, u, line_no, parsed.valid_anchors, readme_disp, seen_lnk2, findings
             )
             continue
 
@@ -2840,11 +2886,31 @@ def check_links(
                         auto_fixable=actual is not None,
                     )
                 )
-        elif raw_frag and (base / rel).resolve() == readme_resolved:
-            frag = unquote(raw_frag).strip()
-            _validate_anchor_target(
-                frag, u, line_no, parsed, readme_disp, seen_lnk2, findings
-            )
+        elif raw_frag:
+            target_path = (base / rel).resolve()
+            if (
+                target_path.is_file()
+                and target_path.suffix.lower() in (".md", ".markdown")
+                and not re.search(r"(?:^|[?&])plain=1(?:&|$)", raw_path)
+            ):
+                target_anchors = _get_markdown_anchors(target_path, anchor_cache)
+                if target_anchors is not None:
+                    frag = unquote(raw_frag).strip()
+                    target_disp = (
+                        None
+                        if target_path == readme_resolved
+                        else _rel_display(target_path, repo_root)
+                    )
+                    _validate_anchor_target(
+                        frag,
+                        u,
+                        line_no,
+                        target_anchors,
+                        readme_disp,
+                        seen_lnk2,
+                        findings,
+                        target_disp=target_disp,
+                    )
 
     # RC-LNK-003: Placeholders & OS absolute path leaks across non-code lines
     scan_lines = parsed.uncommented_lines or parsed.lines
@@ -3329,18 +3395,31 @@ def _is_comparative_license_mention(text: str, start: int, end: int) -> bool:
     return False
 
 
-def _match_license_family(text: str, allow_bare: bool = False) -> Optional[str]:
+def _extract_license_families(
+    text: str,
+    allow_bare: bool = True,
+    check_comparative: bool = True,
+) -> list[str]:
+    """Return all distinct normalized license families mentioned in text."""
     norm = text.replace("--", "-").replace("_", " ").replace("%20", " ")
-    for fam, pat in _LICENSE_PATTERNS:
+    found: list[str] = []
+    seen: set[str] = set()
+    patterns = list(_LICENSE_PATTERNS) + (list(_LICENSE_SECTION_PATS) if allow_bare else [])
+    for fam, pat in patterns:
+        if fam in seen:
+            continue
         for m in pat.finditer(norm):
-            if not _is_comparative_license_mention(norm, m.start(), m.end()):
-                return fam
-    if allow_bare:
-        for fam, pat in _LICENSE_SECTION_PATS:
-            for m in pat.finditer(norm):
-                if not _is_comparative_license_mention(norm, m.start(), m.end()):
-                    return fam
-    return None
+            if check_comparative and _is_comparative_license_mention(norm, m.start(), m.end()):
+                continue
+            found.append(fam)
+            seen.add(fam)
+            break
+    return found
+
+
+def _match_license_family(text: str, allow_bare: bool = False) -> Optional[str]:
+    fams = _extract_license_families(text, allow_bare=allow_bare, check_comparative=True)
+    return fams[0] if fams else None
 
 
 def _detect_license_from_text(text: str, in_license_section: bool = False) -> Optional[str]:
@@ -3448,6 +3527,155 @@ def _find_repo_license_file(repo_root: Path) -> Optional[Path]:
         if p.is_file() and re.match(r"^(?:licen[cs]e|copying)(?:\.[a-z0-9]+)?$", p.name, re.IGNORECASE):
             return p
     return None
+
+
+def _strip_toml_comment(line: str) -> str:
+    in_quote: Optional[str] = None
+    escaped = False
+    for idx, ch in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if in_quote == '"' and ch == "\\":
+            escaped = True
+            continue
+        if ch in ('"', "'"):
+            if in_quote is None:
+                in_quote = ch
+            elif in_quote == ch:
+                in_quote = None
+        elif ch == "#" and in_quote is None:
+            return line[:idx]
+    return line
+
+
+def _fallback_toml_license(text: str, kind: str) -> Optional[str]:
+    """Minimal Python 3.10 TOML license extractor when stdlib tomllib is unavailable."""
+    section = ""
+    for raw_line in text.splitlines():
+        line = _strip_toml_comment(raw_line).strip()
+        if not line:
+            continue
+        m_sec = re.match(r"^\[([^\[\]]+)\]$", line)
+        if m_sec:
+            section = m_sec.group(1).strip()
+            continue
+        if kind == "pyproject":
+            if section in ("", "project", "tool.poetry"):
+                m_str = re.match(r'^license\s*=\s*(?:"([^"]*)"|\'([^\']*)\')\s*$', line)
+                if m_str:
+                    val = (m_str.group(1) or m_str.group(2) or "").strip()
+                    if val:
+                        return val
+                m_tbl = re.match(
+                    r'^license\s*=\s*\{[^}]*\btext\s*=\s*(?:"([^"]*)"|\'([^\']*)\')',
+                    line,
+                )
+                if m_tbl:
+                    val = (m_tbl.group(1) or m_tbl.group(2) or "").strip()
+                    if val:
+                        return val
+            elif section == "project.license":
+                m_txt = re.match(r'^text\s*=\s*(?:"([^"]*)"|\'([^\']*)\')\s*$', line)
+                if m_txt:
+                    val = (m_txt.group(1) or m_txt.group(2) or "").strip()
+                    if val:
+                        return val
+        elif kind == "cargo" and section in ("", "package", "workspace.package"):
+            m_str = re.match(r'^license\s*=\s*(?:"([^"]*)"|\'([^\']*)\')\s*$', line)
+            if m_str:
+                val = (m_str.group(1) or m_str.group(2) or "").strip()
+                if val:
+                    return val
+    return None
+
+
+def _parse_toml_file(path: Path) -> Optional[dict[str, Any]]:
+    if tomllib is None:
+        return None
+    try:
+        text = path.read_bytes().decode("utf-8-sig")
+        data = tomllib.loads(text)
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def _extract_pyproject_license(path: Path) -> Optional[str]:
+    if tomllib is not None:
+        data = _parse_toml_file(path)
+        if data is None:
+            return None
+        for container in (data.get("project"), data):
+            if isinstance(container, dict):
+                lic = container.get("license")
+                if isinstance(lic, str) and lic.strip():
+                    return lic.strip()
+                if isinstance(lic, dict):
+                    txt = lic.get("text")
+                    if isinstance(txt, str) and txt.strip():
+                        return txt.strip()
+        tool = data.get("tool")
+        if isinstance(tool, dict):
+            poetry = tool.get("poetry")
+            if isinstance(poetry, dict):
+                lic = poetry.get("license")
+                if isinstance(lic, str) and lic.strip():
+                    return lic.strip()
+        return None
+    try:
+        return _fallback_toml_license(path.read_text(encoding="utf-8-sig", errors="ignore"), "pyproject")
+    except OSError:
+        return None
+
+
+def _extract_cargo_license(path: Path) -> Optional[str]:
+    if tomllib is not None:
+        data = _parse_toml_file(path)
+        if data is None:
+            return None
+        workspace = data.get("workspace")
+        workspace_pkg = workspace.get("package") if isinstance(workspace, dict) else None
+        for container in (data.get("package"), workspace_pkg, data):
+            if isinstance(container, dict):
+                lic = container.get("license")
+                if isinstance(lic, str) and lic.strip():
+                    return lic.strip()
+        return None
+    try:
+        return _fallback_toml_license(path.read_text(encoding="utf-8-sig", errors="ignore"), "cargo")
+    except OSError:
+        return None
+
+
+def _extract_manifest_licenses(repo_root: Path) -> list[tuple[str, str]]:
+    """Extract explicit license strings from root package.json, pyproject.toml, and Cargo.toml."""
+    manifests: list[tuple[str, str]] = []
+
+    pkg_path = repo_root / "package.json"
+    if pkg_path.is_file():
+        try:
+            data = json.loads(pkg_path.read_text(encoding="utf-8-sig", errors="ignore"))
+            if isinstance(data, dict):
+                lic = data.get("license")
+                if isinstance(lic, str) and lic.strip():
+                    manifests.append(("package.json", lic.strip()))
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    pyproject_path = repo_root / "pyproject.toml"
+    if pyproject_path.is_file():
+        lic = _extract_pyproject_license(pyproject_path)
+        if lic:
+            manifests.append(("pyproject.toml", lic))
+
+    cargo_path = repo_root / "Cargo.toml"
+    if cargo_path.is_file():
+        lic = _extract_cargo_license(cargo_path)
+        if lic:
+            manifests.append(("Cargo.toml", lic))
+
+    return manifests
 
 
 def _section_ranges(parsed: ParsedMarkdown) -> list[tuple[Heading, int, int]]:
@@ -3900,6 +4128,31 @@ def check_antislop(
                         line=readme_license_line,
                         message=f"License mismatch: README states '{readme_license}' while {lic_file.name} is '{actual_lic}'.",
                         fix_hint=f"Align README license claim with {lic_file.name} ('{actual_lic}').",
+                        auto_fixable=False,
+                    )
+                )
+
+        for manifest_name, manifest_lic_raw in _extract_manifest_licenses(repo_root):
+            manifest_fams = _extract_license_families(
+                manifest_lic_raw, allow_bare=True, check_comparative=False
+            )
+            if manifest_fams and readme_license not in manifest_fams:
+                manifest_spec = (
+                    manifest_fams[0]
+                    if len(manifest_fams) == 1
+                    else " / ".join(manifest_fams)
+                )
+                findings.append(
+                    Finding(
+                        rule_id="TD-T3-LICENSE-MISMATCH",
+                        severity="ERROR",
+                        file=readme_disp,
+                        line=readme_license_line,
+                        message=(
+                            f"License mismatch: README states '{readme_license}' "
+                            f"while {manifest_name} specifies '{manifest_spec}'."
+                        ),
+                        fix_hint=f"Align README license claim with {manifest_name} ('{manifest_spec}').",
                         auto_fixable=False,
                     )
                 )

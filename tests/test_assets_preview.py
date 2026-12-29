@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import re
 import subprocess
@@ -11,6 +13,7 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from unittest import mock
 
 from PIL import Image
 
@@ -810,6 +813,230 @@ class TestGenAssetsRegressions(unittest.TestCase):
             self.assertEqual(proc_warn.returncode, 0, proc_warn.stderr)
             self.assertIn("Warning: ignoring 2 extra --tag values (max 3).", proc_warn.stderr)
 
+    def test_banner_prefix_path_traversal_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sandbox = Path(tmp) / "sandbox"
+            out_dir = sandbox / "out"
+            for bad_prefix in ("../escape", "sub/banner", "..\\escape", ".", "..", ".hidden", "bad..name"):
+                proc = run_py(
+                    GEN_ASSETS,
+                    [
+                        "banner",
+                        "--title",
+                        "PrefixGuard",
+                        "--prefix",
+                        bad_prefix,
+                        "--out-dir",
+                        str(out_dir),
+                    ],
+                )
+                self.assertEqual(proc.returncode, 2, f"Expected exit 2 for prefix={bad_prefix!r}")
+                self.assertIn("Error:", proc.stderr)
+                self.assertNotIn("Traceback", proc.stderr)
+                self.assertFalse(sandbox.exists(), f"Unexpected files created for prefix={bad_prefix!r}")
+
+            proc_ws = run_py(
+                GEN_ASSETS,
+                [
+                    "banner",
+                    "--title",
+                    "DefaultPrefix",
+                    "--prefix",
+                    "   ",
+                    "--out-dir",
+                    str(out_dir),
+                ],
+            )
+            self.assertEqual(proc_ws.returncode, 0, proc_ws.stderr)
+            self.assertTrue((out_dir / "banner-light.svg").is_file())
+            self.assertTrue((out_dir / "banner-dark.svg").is_file())
+
+    def test_terminal_cjk_display_width_wrapping_and_width_clamp_warning(self) -> None:
+        cjk_65 = "一二三四五六七八九十" * 6 + "甲乙丙丁戊"
+        self.assertEqual(len(cjk_65), 65)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            out_svg = tmp_dir / "term-cjk.svg"
+            proc = run_py(
+                GEN_ASSETS,
+                [
+                    "terminal",
+                    "--title",
+                    "zsh — cjk",
+                    "--cmd",
+                    "echo cjk",
+                    "--output",
+                    cjk_65,
+                    "--width",
+                    "880",
+                    "--out",
+                    str(out_svg),
+                ],
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            root = assert_strict_svg_compliance(self, out_svg, max_bytes=15_000)
+            out_rows = [
+                el
+                for el in root.iter(f"{SVG_NS}text")
+                if el.attrib.get("x") == "24" and el.attrib.get("font-size") == "13.5" and el.text is not None
+            ]
+            self.assertGreaterEqual(len(out_rows), 2, f"Expected >= 2 wrapped CJK rows, got {len(out_rows)}")
+            max_cols = max(32, int((880 - 48) / 8.6))
+            for row in out_rows:
+                cols = sum(gen_assets._mono_cols(ch) for ch in (row.text or ""))
+                self.assertLessEqual(cols, max_cols, f"Row exceeded max_cols ({cols} > {max_cols}): {row.text!r}")
+            self.assertEqual("".join((row.text or "").lstrip() for row in out_rows), cjk_65)
+
+            low_svg = tmp_dir / "term-low.svg"
+            proc_low = run_py(
+                GEN_ASSETS,
+                [
+                    "terminal",
+                    "--output",
+                    "clamped low",
+                    "--width",
+                    "-50",
+                    "--out",
+                    str(low_svg),
+                ],
+            )
+            self.assertEqual(proc_low.returncode, 0, proc_low.stderr)
+            self.assertIn("Warning:", proc_low.stderr)
+            self.assertIn("480", proc_low.stderr)
+            low_root = assert_strict_svg_compliance(self, low_svg, max_bytes=15_000)
+            self.assertEqual(low_root.attrib.get("width"), "480")
+            self.assertTrue((low_root.attrib.get("viewBox") or "").startswith("0 0 480 "))
+
+            hi_svg = tmp_dir / "term-hi.svg"
+            proc_hi = run_py(
+                GEN_ASSETS,
+                [
+                    "terminal",
+                    "--output",
+                    "clamped high",
+                    "--width",
+                    "2000",
+                    "--out",
+                    str(hi_svg),
+                ],
+            )
+            self.assertEqual(proc_hi.returncode, 0, proc_hi.stderr)
+            self.assertIn("Warning:", proc_hi.stderr)
+            hi_root = assert_strict_svg_compliance(self, hi_svg, max_bytes=15_000)
+            self.assertEqual(hi_root.attrib.get("width"), "1400")
+
+    def test_banner_wide_uppercase_w55_no_pill_overlap(self) -> None:
+        wide_title = "W" * 55
+        with tempfile.TemporaryDirectory() as tmp:
+            for preset in ("minimal-mono", "craft-badge"):
+                out_dir = Path(tmp) / preset
+                proc = run_py(
+                    GEN_ASSETS,
+                    [
+                        "banner",
+                        "--title",
+                        wide_title,
+                        "--tagline",
+                        "Wide glyph pill boundary regression check.",
+                        "--preset",
+                        preset,
+                        "--tag",
+                        "TypeScript",
+                        "--tag",
+                        "Zero-Deps",
+                        "--tag",
+                        "MIT-License",
+                        "--out-dir",
+                        str(out_dir),
+                    ],
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                root = assert_strict_svg_compliance(self, out_dir / "banner-light.svg", max_bytes=30_000)
+                assert_strict_svg_compliance(self, out_dir / "banner-dark.svg", max_bytes=30_000)
+
+                pill_xs = [
+                    float(el.attrib["x"])
+                    for el in root.iter(f"{SVG_NS}rect")
+                    if el.attrib.get("height") == "30" and "x" in el.attrib
+                ]
+                self.assertEqual(len(pill_xs), 3)
+                leftmost_pill_x = min(pill_xs)
+
+                title_x = 82.0 if preset == "minimal-mono" else 150.0
+                title_nodes = [
+                    el
+                    for el in root.iter(f"{SVG_NS}text")
+                    if float(el.attrib.get("x", "-1")) == title_x and el.attrib.get("font-weight") == "700"
+                ]
+                self.assertEqual(len(title_nodes), 1)
+                t_node = title_nodes[0]
+                t_text = t_node.text or ""
+                t_size = float(t_node.attrib["font-size"])
+                self.assertTrue(t_text.endswith("..."), f"Expected ellipsis truncation in {preset}, got {t_text!r}")
+                est_width = gen_assets.estimate_text_px(t_text, t_size, factor=0.62)
+                self.assertLessEqual(
+                    est_width,
+                    leftmost_pill_x - title_x - 24.0,
+                    f"{preset} W*55 est_width ({est_width:.1f}) leaves < 24px gutter before pill ({leftmost_pill_x:.1f})",
+                )
+
+    def test_find_browser_invalid_override_warns_and_falls_back(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            existing_dir = tmp_dir / "dir_not_browser"
+            existing_dir.mkdir()
+            bad_values = (str(existing_dir), "/nonexistent/browser.exe")
+
+            for bad_val in bad_values:
+                for mod_name, fn in (("gen_assets", gen_assets.find_browser), ("preview_render", preview_render.find_browser)):
+                    buf = io.StringIO()
+                    with mock.patch.dict(os.environ, {"REPO_CRAFT_BROWSER": bad_val}):
+                        with contextlib.redirect_stderr(buf):
+                            resolved = fn()
+                    err_out = buf.getvalue()
+                    self.assertIn("Warning:", err_out, f"{mod_name}.find_browser() missing warning for {bad_val!r}")
+                    self.assertIn("is not a valid file", err_out)
+                    self.assertNotEqual(resolved, bad_val)
+                    if resolved is not None:
+                        self.assertTrue(Path(resolved).is_file())
+
+                out_png = tmp_dir / f"social-{abs(hash(bad_val))}.png"
+                proc_soc = run_py(
+                    GEN_ASSETS,
+                    [
+                        "social",
+                        "--title",
+                        "FallbackCheck",
+                        "--out",
+                        str(out_png),
+                    ],
+                    env_extra={"REPO_CRAFT_BROWSER": bad_val},
+                )
+                self.assertEqual(proc_soc.returncode, 0, proc_soc.stderr)
+                self.assertIn("Warning:", proc_soc.stderr)
+                assert_opaque_1280x640_png(self, out_png)
+
+            with mock.patch.dict(os.environ, {"REPO_CRAFT_BROWSER": ""}):
+                has_sys_browser = preview_render.find_browser() is not None
+            if has_sys_browser:
+                readme = tmp_dir / "README.md"
+                readme.write_text("# Browser Fallback\n\nBody.\n", encoding="utf-8")
+                proc_prev = run_py(
+                    PREVIEW_RENDER,
+                    [
+                        str(readme),
+                        "--themes",
+                        "light",
+                        "--screenshot",
+                        "--out-dir",
+                        str(tmp_dir / "prev"),
+                    ],
+                    env_extra={"REPO_CRAFT_BROWSER": str(existing_dir)},
+                )
+                self.assertEqual(proc_prev.returncode, 0, proc_prev.stderr)
+                self.assertIn("Warning:", proc_prev.stderr)
+                self.assertTrue((tmp_dir / "prev" / "preview-light.png").is_file())
+
 
 class TestPreviewRenderRegressions(unittest.TestCase):
     def test_inline_gfm_entities_urls_parens_attrs_and_unclosed_tags(self) -> None:
@@ -933,6 +1160,92 @@ class TestPreviewRenderRegressions(unittest.TestCase):
             self.assertEqual(p4.returncode, 0, p4.stderr)
             self.assertIn("Warning: clamping --viewport-height", p4.stderr)
             self.assertNotIn(b"\r\n", (out_ok / "preview-light.html").read_bytes())
+
+    def test_utf16le_bom_chinese_readme_and_binary_rejection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+
+            utf16le_md = tmp_dir / "README_LE.md"
+            utf16le_md.write_bytes("# 中文标题\r\n\r\n支持 **UTF-16LE BOM** 自动解码。\r\n".encode("utf-16"))
+            out_le = tmp_dir / "out-le"
+            p_le = run_py(PREVIEW_RENDER, [str(utf16le_md), "--themes", "light", "--out-dir", str(out_le)])
+            self.assertEqual(p_le.returncode, 0, p_le.stderr)
+            html_le = (out_le / "preview-light.html").read_text(encoding="utf-8")
+            self.assertIn('<h1 id="中文标题">中文标题</h1>', html_le)
+            self.assertNotIn("\ufffd", html_le)
+            self.assertFalse(any(ord(ch) < 32 and ch not in ("\n", "\r", "\t") for ch in html_le))
+
+            utf16be_md = tmp_dir / "README_BE.md"
+            utf16be_md.write_bytes(b"\xfe\xff" + "# 中文标题\n\nUTF-16BE 正文。\n".encode("utf-16-be"))
+            out_be = tmp_dir / "out-be"
+            p_be = run_py(PREVIEW_RENDER, [str(utf16be_md), "--themes", "light", "--out-dir", str(out_be)])
+            self.assertEqual(p_be.returncode, 0, p_be.stderr)
+            self.assertIn('<h1 id="中文标题">中文标题</h1>', (out_be / "preview-light.html").read_text(encoding="utf-8"))
+
+            bad_payloads = {
+                "raw.bin": b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\xff\xfe\x00\x01",
+                "utf32.md": b"\xff\xfe\x00\x00" + "# Bad UTF32\n".encode("utf-32-le"),
+                "uneven16.md": b"\xff\xfe\x41",
+                "bad_utf8.md": b"\x80\x81\xfe\xff",
+            }
+            for idx, (fname, payload) in enumerate(bad_payloads.items()):
+                bad_path = tmp_dir / fname
+                bad_path.write_bytes(payload)
+                out_bad = tmp_dir / f"out-bad-{idx}"
+                p_bad = run_py(PREVIEW_RENDER, [str(bad_path), "--themes", "light", "--out-dir", str(out_bad)])
+                self.assertEqual(p_bad.returncode, 2, f"{fname} should exit 2, got {p_bad.returncode}")
+                self.assertIn("Error:", p_bad.stderr)
+                self.assertNotIn("Traceback", p_bad.stderr)
+                self.assertFalse(out_bad.exists(), f"{fname} should not create output directory")
+
+    def test_themes_deduplication_preserves_order_and_runs_once(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            readme = tmp_dir / "README.md"
+            readme.write_text("# Theme Dedup\n\nBody.\n", encoding="utf-8")
+
+            out_cli = tmp_dir / "cli-out"
+            proc = run_py(
+                PREVIEW_RENDER,
+                [str(readme), "--themes", "light,LIGHT", "--out-dir", str(out_cli)],
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            out_lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
+            self.assertEqual(len(out_lines), 1, f"Expected 1 stdout line, got: {out_lines}")
+            self.assertTrue(out_lines[0].startswith("[light]"))
+            self.assertTrue((out_cli / "preview-light.html").is_file())
+
+            def fake_capture(browser: str, html_path: Path, png_path: Path, **_: object) -> bool:
+                png_path.write_bytes(b"fake-png")
+                return True
+
+            out_shot = tmp_dir / "shot-out"
+            with (
+                mock.patch.object(preview_render, "find_browser", return_value="mock-edge"),
+                mock.patch.object(preview_render, "capture_html_screenshot", side_effect=fake_capture) as m_cap,
+            ):
+                res = preview_render.render_preview(
+                    readme_path=readme,
+                    out_dir=out_shot,
+                    themes=["light", "LIGHT", "dark", "DARK", "Light"],
+                    screenshot=True,
+                )
+            self.assertEqual(list(res.keys()), ["light", "dark"])
+            self.assertEqual(m_cap.call_count, 2)
+
+            out_single = tmp_dir / "shot-single"
+            with (
+                mock.patch.object(preview_render, "find_browser", return_value="mock-edge"),
+                mock.patch.object(preview_render, "capture_html_screenshot", side_effect=fake_capture) as m_cap_single,
+            ):
+                res_single = preview_render.render_preview(
+                    readme_path=readme,
+                    out_dir=out_single,
+                    themes=["light", "LIGHT"],
+                    screenshot=True,
+                )
+            self.assertEqual(list(res_single.keys()), ["light"])
+            self.assertEqual(m_cap_single.call_count, 1)
 
 
 if __name__ == "__main__":

@@ -62,7 +62,7 @@ Operational guardrails mirroring `scripts/audit_readme.py` (54 automated rules).
 3. **`RC-LNK-001` (Broken Local Paths):** Any relative link or image failing a **case-sensitive** existence check.
 4. **`TD-T3-UNVERIFIED-CMD` *(Agent Code-Truth Gate — manual/agent check, not static regex)*:** CLI flags or `npm`/`pip`/`cargo` install commands verified against manifests / `--help` / registry (default to source install if unpublished).
 5. **`RC-LAY-001` (Badge Wall):** `> 6` badges (`WARN`; `> 10` is `ERROR`) in top `<= 50` lines, mixed styles, or vanity badges (`PRs Welcome`, `Made with`, `Maintained`).
-6. **`TD-T3-LICENSE-MISMATCH`:** Missing root `LICENSE*` or README license conflicting with `LICENSE` / manifest.
+6. **`TD-T3-LICENSE-MISMATCH`:** README declares a license when no root `LICENSE*` exists, or conflicts with root `LICENSE*` / manifest (`package.json`, `pyproject.toml`, `Cargo.toml`).
 7. **`TD-T3-RIGGED-TABLE`:** Comparison table (`>= 3` cols, `>= 3` feature rows) with self = `100%` ✅ and every competitor `< 35%` ✅.
 8. **`RC-VIS-001` (Dark-Mode Hazards):** Transparent dark/light-ink PNG/WebP without `<picture>` dark/light pairing or opaque card surface (paired with `RC-VIS-002..005` and `RC-SVG-*`).
 
