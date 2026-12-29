@@ -574,7 +574,7 @@ AI-generated READMEs suffer from an epidemic of identical centered purple-blue n
 | **`RC-VIS-003`** | `WARN` | **Incomplete `<picture>` Element**: `<picture>` has `prefers-color-scheme: dark` `<source>` without a light `<source>` or without a fallback `<img src="..." alt="...">`. | Yes |
 | **`RC-VIS-004`** | `WARN` | **Theme Pair Aspect-Ratio Drift**: Inside a `<picture>`, dark and light local image dimensions differ in aspect ratio (`abs(r_dark - r_light) / r_light > 0.05`). Causes jarring layout jumps across themes. | No |
 | **`RC-VIS-005`** | `WARN` | **Banner/Hero Aspect & Resolution Bounds**: Hero image (first non-badge image in top 40 lines) has pixel width `< 800px` (blurry on Retina) OR banner height-to-width ratio `> 0.35` (`> 448px` at 1280w — excessive vertical bloat) unless it is a UI screenshot/terminal demo. | No |
-| **`RC-VIS-006`** | `WARN` | **Social Preview Verification** *(optional `--check-social-preview <path>`)*: Assert image is PNG/JPG, exact `1280 × 640`, file size `< 1,048,576` bytes, and `0%` transparent pixels (`min(alpha) == 255`). | Yes (re-render/compress) |
+| **`RC-VIS-006`** | `ERROR` | **Social Preview Verification** *(when `--check-social-preview <path>` is passed)*: Assert image is PNG/JPG, exact `1280 × 640`, file size `< 1,048,576` bytes, and `0%` transparent pixels (`min(alpha) == 255`). | Yes (re-render/compress) |
 
 ### 5.3 SVG Sanitizer & Portability Checks (`RC-SVG-*`)
 

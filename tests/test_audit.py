@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -326,7 +327,8 @@ CLI tool for repository checks.
 
     def test_rc_vis_006_social_preview_pass_and_failures(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp) / "repo"
+            root.mkdir()
             readme = root / "README.md"
             readme.write_text("# Tool\n\nSimple CLI utility.\n\n```bash\ntool run\n```\n", encoding="utf-8")
 
@@ -336,17 +338,66 @@ CLI tool for repository checks.
             self.assertEqual(_findings_for(rep_good, "RC-VIS-006"), [])
             self.assertTrue(rep_good.summary["passed"])
 
+            missing_sp = root / "assets" / "missing-social.png"
+            rep_missing = auditor.audit_readme(readme, repo_root=root, social_preview_path=missing_sp)
+            vis6_missing = _findings_for(rep_missing, "RC-VIS-006")
+            self.assertEqual(len(vis6_missing), 1)
+            self.assertEqual(vis6_missing[0].severity, "ERROR")
+            self.assertIn("not found", vis6_missing[0].message)
+            self.assertIn("assets/social-preview.png", vis6_missing[0].fix_hint)
+            self.assertNotIn("docs/assets/social-preview.png", vis6_missing[0].fix_hint)
+            self.assertFalse(rep_missing.summary["passed"])
+
+            wrong_ext_sp = root / "social-bad.webp"
+            im_webp = Image.new("RGB", (1280, 640), (21, 27, 35))
+            im_webp.save(wrong_ext_sp, format="WEBP")
+            rep_ext = auditor.audit_readme(readme, repo_root=root, social_preview_path=wrong_ext_sp)
+            vis6_ext = _findings_for(rep_ext, "RC-VIS-006")
+            self.assertEqual(len(vis6_ext), 2)
+            self.assertTrue(all(f.severity == "ERROR" for f in vis6_ext))
+            self.assertTrue(any("PNG or JPG" in f.message for f in vis6_ext))
+            self.assertTrue(any("format must be PNG or JPEG" in f.message for f in vis6_ext))
+
             wrong_size_sp = root / "social-small.png"
             _make_opaque_png(wrong_size_sp, (21, 27, 35), (68, 147, 248), size=(800, 400))
             rep_size = auditor.audit_readme(readme, repo_root=root, social_preview_path=wrong_size_sp)
-            self.assertTrue(_findings_for(rep_size, "RC-VIS-006"))
+            vis6_size = _findings_for(rep_size, "RC-VIS-006")
+            self.assertEqual(len(vis6_size), 1)
+            self.assertEqual(vis6_size[0].severity, "ERROR")
+            self.assertIn("1280x640", vis6_size[0].message)
             self.assertFalse(rep_size.summary["passed"])
 
             transparent_sp = root / "social-alpha.png"
             _make_transparent_png(transparent_sp, ink_rgba=(240, 246, 252, 255), size=(1280, 640))
             rep_alpha = auditor.audit_readme(readme, repo_root=root, social_preview_path=transparent_sp)
-            self.assertTrue(_findings_for(rep_alpha, "RC-VIS-006"))
+            vis6_alpha = _findings_for(rep_alpha, "RC-VIS-006")
+            self.assertEqual(len(vis6_alpha), 1)
+            self.assertEqual(vis6_alpha[0].severity, "ERROR")
+            self.assertIn("transparent pixels", vis6_alpha[0].message)
             self.assertFalse(rep_alpha.summary["passed"])
+
+            oversize_sp = root / "social-huge.png"
+            oversize_im = Image.frombytes("RGB", (1280, 640), os.urandom(1280 * 640 * 3))
+            oversize_im.save(oversize_sp, format="PNG", compress_level=0)
+            self.assertGreaterEqual(oversize_sp.stat().st_size, 1_048_576)
+            rep_big = auditor.audit_readme(readme, repo_root=root, social_preview_path=oversize_sp)
+            vis6_big = _findings_for(rep_big, "RC-VIS-006")
+            self.assertEqual(len(vis6_big), 1)
+            self.assertEqual(vis6_big[0].severity, "ERROR")
+            self.assertIn("strictly < 1 MB", vis6_big[0].message)
+
+            ext_dir = Path(tmp) / "external_secret_dir"
+            ext_dir.mkdir()
+            corrupt_sp = ext_dir / "corrupt-social.png"
+            corrupt_sp.write_bytes(b"not-a-valid-png")
+            rep_corrupt = auditor.audit_readme(readme, repo_root=root, social_preview_path=corrupt_sp)
+            vis6_corrupt = _findings_for(rep_corrupt, "RC-VIS-006")
+            self.assertEqual(len(vis6_corrupt), 1)
+            self.assertEqual(vis6_corrupt[0].severity, "ERROR")
+            self.assertIn("Could not decode social preview image", vis6_corrupt[0].message)
+            self.assertEqual(vis6_corrupt[0].file, "corrupt-social.png")
+            self.assertNotIn("external_secret_dir", vis6_corrupt[0].message)
+            self.assertNotIn(str(ext_dir), vis6_corrupt[0].message)
 
 
 class TestSvgRules(unittest.TestCase):
@@ -372,34 +423,222 @@ CLI tool description.
             self.assertEqual(len(svg1), 1)
             self.assertEqual(svg1[0].line, 5)
 
-    def test_rc_svg_002_003_004_005(self) -> None:
+    def test_rc_svg_002_active_content_and_malformed_xml(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            bad_svg = root / "bad.svg"
-            bad_svg.write_text(
-                """<svg xmlns="http://www.w3.org/2000/svg" width="800" height="200">
-  <style>
-    @import url('https://fonts.googleapis.com/css2?family=Inter');
-    @keyframes spin { from { opacity: 0; } to { opacity: 1; } }
-  </style>
+            active_svg = root / "active.svg"
+            active_svg.write_text(
+                """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 200" width="800" height="200">
+  <title>Active SVG</title>
+  <script>alert(1)</script>
   <foreignObject width="100" height="50"><div>Hi</div></foreignObject>
-  <text font-family="Inter" onclick="alert(1)">Hello</text>
-  <animate attributeName="opacity" from="0" to="1" dur="1s"/>
+  <text onclick="alert(1)">Hello</text>
 </svg>
 """,
                 encoding="utf-8",
             )
             readme = root / "README.md"
             readme.write_text(
-                "# Tool\n\nCLI tool description.\n\n![System pipeline visual](bad.svg)\n",
+                "# Tool\n\nCLI tool description.\n\n![System pipeline visual](active.svg)\n",
                 encoding="utf-8",
             )
             report = auditor.audit_readme(readme, repo_root=root, archetype="cli")
-            ids = set(_rule_ids(report))
-            self.assertIn("RC-SVG-002", ids)  # foreignObject + onclick
-            self.assertIn("RC-SVG-003", ids)  # @import + Inter without fallback
-            self.assertIn("RC-SVG-004", ids)  # missing viewBox + missing <title>
-            self.assertIn("RC-SVG-005", ids)  # animate + @keyframes
+            svg2 = _findings_for(report, "RC-SVG-002")
+            self.assertEqual(len(svg2), 1)
+            self.assertEqual(svg2[0].severity, "ERROR")
+            self.assertIn("<foreignobject>", svg2[0].message)
+            self.assertIn("<script>", svg2[0].message)
+            self.assertIn("event attribute 'onclick'", svg2[0].message)
+
+            bad_xml = root / "broken.svg"
+            bad_xml.write_text("<svg><rect></svg>", encoding="utf-8")
+            readme.write_text(
+                "# Tool\n\nCLI tool description.\n\n![Broken SVG visual](broken.svg)\n",
+                encoding="utf-8",
+            )
+            rep_xml = auditor.audit_readme(readme, repo_root=root, archetype="cli")
+            svg2_xml = _findings_for(rep_xml, "RC-SVG-002")
+            self.assertEqual(len(svg2_xml), 1)
+            self.assertEqual(svg2_xml[0].severity, "ERROR")
+            self.assertIn("not valid XML", svg2_xml[0].message)
+
+    def test_rc_svg_003_external_imports_and_unbacked_webfonts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            svg_path = root / "webfont.svg"
+            svg_path.write_text(
+                """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 200" width="800" height="200">
+  <title>Webfont SVG</title>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter');
+  </style>
+  <image href="https://example.com/bg.png" width="100" height="100"/>
+  <text font-family="Inter">Hello</text>
+</svg>
+""",
+                encoding="utf-8",
+            )
+            readme = root / "README.md"
+            readme.write_text(
+                "# Tool\n\nCLI tool description.\n\n![System pipeline visual](webfont.svg)\n",
+                encoding="utf-8",
+            )
+            report = auditor.audit_readme(readme, repo_root=root, archetype="cli")
+            svg3 = _findings_for(report, "RC-SVG-003")
+            self.assertEqual(len(svg3), 1)
+            self.assertEqual(svg3[0].severity, "ERROR")
+            self.assertIn("CSS @import", svg3[0].message)
+            self.assertIn("unbacked font-family 'inter'", svg3[0].message)
+            self.assertIn("external <image", svg3[0].message)
+
+    def test_rc_svg_004_viewbox_title_and_size_budgets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            readme = root / "README.md"
+
+            no_vb = root / "no-viewbox.svg"
+            no_vb.write_text(
+                """<svg xmlns="http://www.w3.org/2000/svg" width="800" height="200">
+  <title>No ViewBox</title>
+  <rect width="800" height="200" fill="#151b23"/>
+</svg>
+""",
+                encoding="utf-8",
+            )
+            readme.write_text("# Tool\n\nCLI tool description.\n\n![Visual](no-viewbox.svg)\n", encoding="utf-8")
+            rep_vb = auditor.audit_readme(readme, repo_root=root, archetype="cli")
+            svg4_vb = _findings_for(rep_vb, "RC-SVG-004")
+            self.assertEqual(len(svg4_vb), 1)
+            self.assertEqual(svg4_vb[0].severity, "ERROR")
+            self.assertIn("missing a 'viewBox'", svg4_vb[0].message)
+
+            no_title = root / "no-title.svg"
+            no_title.write_text(
+                """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 200" width="800" height="200">
+  <rect width="800" height="200" fill="#151b23"/>
+</svg>
+""",
+                encoding="utf-8",
+            )
+            readme.write_text("# Tool\n\nCLI tool description.\n\n![Visual](no-title.svg)\n", encoding="utf-8")
+            rep_title = auditor.audit_readme(readme, repo_root=root, archetype="cli")
+            svg4_title = _findings_for(rep_title, "RC-SVG-004")
+            self.assertEqual(len(svg4_title), 1)
+            self.assertEqual(svg4_title[0].severity, "WARN")
+            self.assertIn("missing a <title>", svg4_title[0].message)
+
+            warn_svg = root / "over50k.svg"
+            pad_55k = "<!-- " + ("a" * 56_000) + " -->"
+            warn_svg.write_text(
+                f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 200" width="800" height="200">'
+                f"<title>Big</title>{pad_55k}<rect width=\"800\" height=\"200\"/></svg>",
+                encoding="utf-8",
+            )
+            readme.write_text("# Tool\n\nCLI tool description.\n\n![Visual](over50k.svg)\n", encoding="utf-8")
+            rep_50k = auditor.audit_readme(readme, repo_root=root, archetype="cli")
+            svg4_50k = _findings_for(rep_50k, "RC-SVG-004")
+            self.assertEqual(len(svg4_50k), 1)
+            self.assertEqual(svg4_50k[0].severity, "WARN")
+            self.assertIn("exceeds 50 KB", svg4_50k[0].message)
+
+            err_svg = root / "over250k.svg"
+            pad_260k = "<!-- " + ("b" * 265_000) + " -->"
+            err_svg.write_text(
+                f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 200" width="800" height="200">'
+                f"<title>Huge</title>{pad_260k}<rect width=\"800\" height=\"200\"/></svg>",
+                encoding="utf-8",
+            )
+            readme.write_text("# Tool\n\nCLI tool description.\n\n![Visual](over250k.svg)\n", encoding="utf-8")
+            rep_250k = auditor.audit_readme(readme, repo_root=root, archetype="cli")
+            svg4_250k = _findings_for(rep_250k, "RC-SVG-004")
+            self.assertEqual(len(svg4_250k), 1)
+            self.assertEqual(svg4_250k[0].severity, "ERROR")
+            self.assertIn("exceeds 250 KB", svg4_250k[0].message)
+
+    def test_rc_svg_005_smil_and_keyframes_animations(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            readme = root / "README.md"
+
+            smil_svg = root / "smil.svg"
+            smil_svg.write_text(
+                """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 200" width="800" height="200">
+  <title>SMIL SVG</title>
+  <animate attributeName="opacity" from="0" to="1" dur="1s"/>
+</svg>
+""",
+                encoding="utf-8",
+            )
+            readme.write_text("# Tool\n\nCLI tool description.\n\n![SMIL visual](smil.svg)\n", encoding="utf-8")
+            rep_smil = auditor.audit_readme(readme, repo_root=root, archetype="cli")
+            svg5_smil = _findings_for(rep_smil, "RC-SVG-005")
+            self.assertEqual(len(svg5_smil), 1)
+            self.assertEqual(svg5_smil[0].severity, "WARN")
+            self.assertIn("SMIL", svg5_smil[0].message)
+
+            kf_svg = root / "keyframes.svg"
+            kf_svg.write_text(
+                """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 200" width="800" height="200">
+  <title>Keyframes SVG</title>
+  <style>@keyframes spin { from { opacity: 0; } to { opacity: 1; } }</style>
+  <rect width="100" height="40"/>
+</svg>
+""",
+                encoding="utf-8",
+            )
+            readme.write_text("# Tool\n\nCLI tool description.\n\n![Keyframes visual](keyframes.svg)\n", encoding="utf-8")
+            rep_kf = auditor.audit_readme(readme, repo_root=root, archetype="cli")
+            svg5_kf = _findings_for(rep_kf, "RC-SVG-005")
+            self.assertEqual(len(svg5_kf), 1)
+            self.assertEqual(svg5_kf[0].severity, "WARN")
+            self.assertIn("@keyframes", svg5_kf[0].message)
+
+    def test_local_badge_svg_not_skipped_by_svg_or_alt_rules(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            docs = root / "docs"
+            docs.mkdir()
+            hero_badge = docs / "hero-badge.svg"
+            hero_badge.write_text(
+                """<svg xmlns="http://www.w3.org/2000/svg" width="800" height="200">
+  <script>alert(1)</script>
+  <rect width="800" height="200" fill="#151b23"/>
+</svg>
+""",
+                encoding="utf-8",
+            )
+            readme = root / "README.md"
+            readme.write_text(
+                "# Tool\n\nCLI tool description.\n\n![](docs/hero-badge.svg)\n",
+                encoding="utf-8",
+            )
+            report = auditor.audit_readme(readme, repo_root=root, archetype="cli")
+            self.assertEqual(report.metrics["badge_count"], 0)
+            svg2 = _findings_for(report, "RC-SVG-002")
+            self.assertEqual(len(svg2), 1)
+            self.assertEqual(svg2[0].severity, "ERROR")
+            svg4 = _findings_for(report, "RC-SVG-004")
+            self.assertEqual(len(svg4), 2)
+            self.assertTrue(any(f.severity == "ERROR" and "viewBox" in f.message for f in svg4))
+            self.assertTrue(any(f.severity == "WARN" and "<title>" in f.message for f in svg4))
+            lay6 = _findings_for(report, "RC-LAY-006")
+            self.assertEqual(len(lay6), 1)
+            self.assertEqual(lay6[0].severity, "WARN")
+
+            # Verify external badge URLs still classify as badges while local paths do not
+            self.assertFalse(auditor._is_badge_url("docs/hero-badge.svg"))
+            self.assertFalse(auditor._is_badge_url("badge.svg"))
+            self.assertTrue(auditor._is_badge_url("https://img.shields.io/badge/ci-ok-green"))
+            self.assertTrue(auditor._is_badge_url("https://badgen.net/npm/v/pkg"))
+            self.assertTrue(auditor._is_badge_url("https://codecov.io/gh/org/repo/branch/main/graph/badge.svg"))
+            self.assertTrue(auditor._is_badge_url("https://coveralls.io/repos/github/o/r/badge.svg"))
+            self.assertTrue(auditor._is_badge_url("https://badge.fury.io/py/pkg.svg"))
+            self.assertTrue(auditor._is_badge_url("https://repology.org/badge/tiny-repos/pkg.svg"))
+            self.assertTrue(auditor._is_badge_url("https://pepy.tech/badge/pkg"))
+            self.assertTrue(auditor._is_badge_url("https://deps.rs/repo/github/o/r/status.svg"))
+            self.assertTrue(
+                auditor._is_badge_url("https://github.com/org/repo/actions/workflows/ci.yml/badge.svg")
+            )
 
 
 class TestGfmRules(unittest.TestCase):
@@ -472,7 +711,33 @@ CLI tool summary.
             report = auditor.audit_readme(readme, repo_root=root, archetype="cli")
             gfm3 = _findings_for(report, "RC-GFM-003")
             self.assertEqual(len(gfm3), 1)
+            self.assertEqual(gfm3[0].severity, "ERROR")
             self.assertEqual(gfm3[0].line, 7)
+
+            # Single-line <details><summary>...</summary> without blank line -> RC-GFM-003 ERROR
+            single_line = root / "README_single.md"
+            single_line.write_text(
+                """# Tool
+
+CLI tool summary.
+
+<details><summary>Quick Start</summary>
+**Install** with `pip install tool`.
+</details>
+
+<details open><summary>Proper Folding</summary>
+
+**Install** with `pip install tool`.
+
+</details>
+""",
+                encoding="utf-8",
+            )
+            rep_single = auditor.audit_readme(single_line, repo_root=root, archetype="cli")
+            gfm3_single = _findings_for(rep_single, "RC-GFM-003")
+            self.assertEqual(len(gfm3_single), 1)
+            self.assertEqual(gfm3_single[0].severity, "ERROR")
+            self.assertEqual(gfm3_single[0].line, 6)
 
     def test_rc_gfm_004_alerts_nested_invalid_consecutive_excess(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -612,10 +877,117 @@ Second usage block.
             self.assertEqual(len(lnk4), 1)
             self.assertIn("cdn.discordapp.com", lnk4[0].message)
 
-    def test_rc_lay_001_002_003_004_006_and_app_archetype(self) -> None:
+    def test_rc_lnk_001_backslash_paths_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _make_opaque_png(root / "demo.png", (255, 255, 255), (20, 20, 20), size=(900, 450))
+            docs = root / "docs"
+            docs.mkdir()
+            _make_opaque_png(docs / "UPPER.PNG", (255, 255, 255), (20, 20, 20), size=(900, 240))
+            (docs / "guide.md").write_text("# Guide\n", encoding="utf-8")
+
+            readme = root / "README.md"
+            readme.write_text(
+                """# Tool
+
+CLI tool description.
+
+![Upper diagram](docs\\UPPER.PNG)
+See the [Guide](docs\\guide.md) for details.
+""",
+                encoding="utf-8",
+            )
+            report = auditor.audit_readme(readme, repo_root=root, archetype="cli")
+            lnk1 = _findings_for(report, "RC-LNK-001")
+            self.assertEqual(len(lnk1), 2)
+            for f in lnk1:
+                self.assertEqual(f.severity, "ERROR")
+                self.assertIn("forward slashes '/'", f.message)
+                self.assertIn("Windows backslashes", f.message)
+
+    def test_rc_lnk_002_self_file_anchor_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            readme = root / "README.md"
+            readme.write_text(
+                """# Tool
+
+CLI tool description.
+
+[Good 1](README.md#quick-start) · [Good 2](./README.md#quick-start)
+[Bad 1](README.md#does-not-exist) · [Bad 2](./README.md#also-missing)
+
+## Quick Start
+
+```bash
+tool run
+```
+""",
+                encoding="utf-8",
+            )
+            report = auditor.audit_readme(readme, repo_root=root, archetype="cli")
+            lnk2 = _findings_for(report, "RC-LNK-002")
+            self.assertEqual(len(lnk2), 2)
+            self.assertTrue(all(f.severity == "ERROR" for f in lnk2))
+            self.assertTrue(any("README.md#does-not-exist" in f.message for f in lnk2))
+            self.assertTrue(any("./README.md#also-missing" in f.message for f in lnk2))
+
+    def test_rc_lay_001_badge_bloat_wall_mixed_styles_and_vanity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base = "# Tool\n\nCLI tool description.\n\n```bash\ntool run\n```\n"
+
+            # 7 badges -> WARN Badge bloat
+            b7 = "\n".join(
+                f"![b{i}](https://img.shields.io/badge/k{i}-v{i}-blue?style=flat)"
+                for i in range(7)
+            )
+            r7 = root / "README_7.md"
+            r7.write_text(f"{b7}\n\n{base}", encoding="utf-8")
+            lay1_7 = _findings_for(auditor.audit_readme(r7, repo_root=root, archetype="cli"), "RC-LAY-001")
+            self.assertEqual(len(lay1_7), 1)
+            self.assertEqual(lay1_7[0].severity, "WARN")
+            self.assertIn("Badge bloat: 7", lay1_7[0].message)
+
+            # 11 badges -> ERROR Badge wall overload
+            b11 = "\n".join(
+                f"![b{i}](https://img.shields.io/badge/k{i}-v{i}-blue?style=flat)"
+                for i in range(11)
+            )
+            r11 = root / "README_11.md"
+            r11.write_text(f"{b11}\n\n{base}", encoding="utf-8")
+            lay1_11 = _findings_for(auditor.audit_readme(r11, repo_root=root, archetype="cli"), "RC-LAY-001")
+            self.assertEqual(len(lay1_11), 1)
+            self.assertEqual(lay1_11[0].severity, "ERROR")
+            self.assertIn("Badge wall overload: 11", lay1_11[0].message)
+
+            # Mixed styles -> WARN Mixed badge styles
+            r_mix = root / "README_mix.md"
+            r_mix.write_text(
+                "![a](https://img.shields.io/badge/a-1-blue?style=flat)\n"
+                "![b](https://img.shields.io/badge/b-2-blue?style=for-the-badge)\n\n"
+                + base,
+                encoding="utf-8",
+            )
+            lay1_mix = _findings_for(auditor.audit_readme(r_mix, repo_root=root, archetype="cli"), "RC-LAY-001")
+            self.assertEqual(len(lay1_mix), 1)
+            self.assertEqual(lay1_mix[0].severity, "WARN")
+            self.assertIn("Mixed badge styles", lay1_mix[0].message)
+
+            # Vanity badge -> WARN Vanity badge
+            r_vanity = root / "README_vanity.md"
+            r_vanity.write_text(
+                "![Made with Love](https://img.shields.io/badge/Made_with-Love-red?style=flat)\n\n"
+                + base,
+                encoding="utf-8",
+            )
+            lay1_van = _findings_for(auditor.audit_readme(r_vanity, repo_root=root, archetype="cli"), "RC-LAY-001")
+            self.assertEqual(len(lay1_van), 1)
+            self.assertEqual(lay1_van[0].severity, "WARN")
+            self.assertIn("Vanity badge", lay1_van[0].message)
+
+    def test_rc_lay_002_app_archetype_empty_and_short_stubs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
 
             # App archetype without visual in top 45 lines -> RC-LAY-002 WARN
             app_readme = root / "README_app.md"
@@ -638,45 +1010,124 @@ Line 12.
             rep_app = auditor.audit_readme(app_readme, repo_root=root, archetype="app")
             lay2_app = _findings_for(rep_app, "RC-LAY-002")
             self.assertEqual(len(lay2_app), 1)
+            self.assertEqual(lay2_app[0].severity, "WARN")
             self.assertIn("App archetype", lay2_app[0].message)
 
             rep_cli = auditor.audit_readme(app_readme, repo_root=root, archetype="cli")
             self.assertEqual(_findings_for(rep_cli, "RC-LAY-002"), [])
 
-            # Layout bloat, mixed badge styles, vanity badge, heading skip, wide table, generic alt
-            badges = "\n".join(
-                f"![b{i}](https://img.shields.io/badge/k{i}-v{i}-blue?style={'flat' if i % 2 == 0 else 'for-the-badge'})"
-                for i in range(11)
-            )
-            messy = root / "README_messy.md"
-            messy.write_text(
-                f"""# First H1
+            # Empty and whitespace-only README -> RC-LAY-002 ERROR
+            empty_readme = root / "README_empty.md"
+            empty_readme.write_text("", encoding="utf-8")
+            rep_empty = auditor.audit_readme(empty_readme, repo_root=root, archetype="cli")
+            lay2_empty = _findings_for(rep_empty, "RC-LAY-002")
+            self.assertEqual(len(lay2_empty), 1)
+            self.assertEqual(lay2_empty[0].severity, "ERROR")
+            self.assertIn("README is empty.", lay2_empty[0].message)
+            self.assertFalse(rep_empty.summary["passed"])
 
-{badges}
-![Made with Love](https://img.shields.io/badge/Made_with-Love-red?style=flat)
+            ws_readme = root / "README_ws.md"
+            ws_readme.write_text("   \n\t\n  \n", encoding="utf-8")
+            rep_ws = auditor.audit_readme(ws_readme, repo_root=root, archetype="cli")
+            lay2_ws = _findings_for(rep_ws, "RC-LAY-002")
+            self.assertEqual(len(lay2_ws), 1)
+            self.assertEqual(lay2_ws[0].severity, "ERROR")
+            self.assertIn("README is empty.", lay2_ws[0].message)
+            self.assertFalse(rep_ws.summary["passed"])
 
-Description of a desktop utility.
+            # Ultra-short non-empty stub (<10 lines) must still trigger RC-LAY-002 WARN (never 100/100)
+            stub_readme = root / "README_stub.md"
+            stub_readme.write_text("# StubRepo\n", encoding="utf-8")
+            rep_stub = auditor.audit_readme(stub_readme, repo_root=root, archetype="cli")
+            lay2_stub = _findings_for(rep_stub, "RC-LAY-002")
+            self.assertEqual(len(lay2_stub), 1)
+            self.assertEqual(lay2_stub[0].severity, "WARN")
+            self.assertIn("Above-the-fold budget", lay2_stub[0].message)
+            self.assertLess(rep_stub.summary["score"], 100)
 
-![screenshot](demo.png)
+    def test_rc_lay_003_heading_hierarchy_subcases(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proof = "\n\nCLI tool description.\n\n```bash\ntool run\n```\n"
 
-# Second H1
+            multi_h1 = root / "README_multi.md"
+            multi_h1.write_text("# First H1" + proof + "\n# Second H1\n", encoding="utf-8")
+            lay3_multi = _findings_for(auditor.audit_readme(multi_h1, repo_root=root, archetype="cli"), "RC-LAY-003")
+            self.assertEqual(len(lay3_multi), 1)
+            self.assertEqual(lay3_multi[0].severity, "WARN")
+            self.assertIn("Multiple H1 headings", lay3_multi[0].message)
 
-#### Skipped Heading
+            no_h1 = root / "README_noh1.md"
+            no_h1.write_text("## Section Only" + proof, encoding="utf-8")
+            lay3_noh1 = _findings_for(auditor.audit_readme(no_h1, repo_root=root, archetype="cli"), "RC-LAY-003")
+            self.assertEqual(len(lay3_noh1), 1)
+            self.assertEqual(lay3_noh1[0].severity, "WARN")
+            self.assertIn("no top-level H1 heading", lay3_noh1[0].message)
 
-| C1 | C2 | C3 | C4 | C5 | C6 | C7 |
-| --- | --- | --- | --- | --- | --- | --- |
-| a | b | c | d | e | f | {"x" * 65} |
-""",
+            skip_h = root / "README_skip.md"
+            skip_h.write_text("# Top H1" + proof + "\n### Skipped H2\n", encoding="utf-8")
+            lay3_skip = _findings_for(auditor.audit_readme(skip_h, repo_root=root, archetype="cli"), "RC-LAY-003")
+            self.assertEqual(len(lay3_skip), 1)
+            self.assertEqual(lay3_skip[0].severity, "WARN")
+            self.assertIn("Skipped heading level: H1 jumped directly to H3", lay3_skip[0].message)
+
+    def test_rc_lay_004_wide_table_and_unbreakable_token(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            head = "# TableDemo\n\nCLI tool description.\n\n```bash\ntool run\n```\n\n"
+
+            wide_tbl = root / "README_wide.md"
+            wide_tbl.write_text(
+                head
+                + "| C1 | C2 | C3 | C4 | C5 | C6 | C7 |\n"
+                + "| --- | --- | --- | --- | --- | --- | --- |\n"
+                + "| a | b | c | d | e | f | g |\n",
                 encoding="utf-8",
             )
-            rep_messy = auditor.audit_readme(messy, repo_root=root, archetype="cli")
-            ids = set(_rule_ids(rep_messy))
-            self.assertIn("RC-LAY-001", ids)
-            self.assertIn("RC-LAY-003", ids)
-            self.assertIn("RC-LAY-004", ids)
-            self.assertIn("RC-LAY-006", ids)
-            # > 10 badges -> ERROR
-            self.assertTrue(any(f.severity == "ERROR" for f in _findings_for(rep_messy, "RC-LAY-001")))
+            lay4_wide = _findings_for(auditor.audit_readme(wide_tbl, repo_root=root, archetype="cli"), "RC-LAY-004")
+            self.assertEqual(len(lay4_wide), 1)
+            self.assertEqual(lay4_wide[0].severity, "WARN")
+            self.assertIn("7 columns (> 6)", lay4_wide[0].message)
+
+            long_tok = root / "README_longtok.md"
+            long_tok.write_text(
+                head
+                + "| Key | Value |\n"
+                + "| --- | --- |\n"
+                + f"| flag | {'x' * 65} |\n",
+                encoding="utf-8",
+            )
+            lay4_tok = _findings_for(auditor.audit_readme(long_tok, repo_root=root, archetype="cli"), "RC-LAY-004")
+            self.assertEqual(len(lay4_tok), 1)
+            self.assertEqual(lay4_tok[0].severity, "WARN")
+            self.assertIn("unbreakable 65-char token", lay4_tok[0].message)
+
+    def test_rc_lay_006_missing_empty_and_generic_alt(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _make_opaque_png(root / "demo.png", (255, 255, 255), (20, 20, 20), size=(900, 450))
+            head = "# AltDemo\n\nCLI tool description.\n\n"
+
+            missing_alt = root / "README_noalt.md"
+            missing_alt.write_text(head + '<img src="demo.png">\n', encoding="utf-8")
+            lay6_miss = _findings_for(auditor.audit_readme(missing_alt, repo_root=root, archetype="cli"), "RC-LAY-006")
+            self.assertEqual(len(lay6_miss), 1)
+            self.assertEqual(lay6_miss[0].severity, "WARN")
+            self.assertIn("missing an 'alt' attribute", lay6_miss[0].message)
+
+            empty_alt = root / "README_emptyalt.md"
+            empty_alt.write_text(head + "![](demo.png)\n", encoding="utf-8")
+            lay6_empty = _findings_for(auditor.audit_readme(empty_alt, repo_root=root, archetype="cli"), "RC-LAY-006")
+            self.assertEqual(len(lay6_empty), 1)
+            self.assertEqual(lay6_empty[0].severity, "WARN")
+            self.assertIn("empty alt text", lay6_empty[0].message)
+
+            generic_alt = root / "README_genalt.md"
+            generic_alt.write_text(head + "![screenshot](demo.png)\n", encoding="utf-8")
+            lay6_gen = _findings_for(auditor.audit_readme(generic_alt, repo_root=root, archetype="cli"), "RC-LAY-006")
+            self.assertEqual(len(lay6_gen), 1)
+            self.assertEqual(lay6_gen[0].severity, "WARN")
+            self.assertIn("Generic placeholder alt text", lay6_gen[0].message)
 
     def test_rc_lay_005_oversized_binary_and_st_t2_readme_bloat(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -916,6 +1367,214 @@ Licensed under the MIT License.
             self.assertEqual(len(lic_findings), 1)
             self.assertIn("no LICENSE file exists", lic_findings[0].message)
 
+    def test_midline_multiline_html_comment_masking(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            readme = root / "README.md"
+            readme.write_text(
+                r"""# Tool
+
+Visible intro <!-- comment starts mid-line
+blazingly fast and seamlessly cutting-edge
+C:\Users\me\secret\file.txt
+--> visible ending.
+
+```bash
+tool run
+```
+
+Another line <!-- open
+hidden blazingly fast
+--> blazingly fast
+""",
+                encoding="utf-8",
+            )
+            report = auditor.audit_readme(readme, repo_root=root, archetype="cli", lang="en")
+            speed = _findings_for(report, "EN-T1-SPEED")
+            self.assertEqual(len(speed), 1)
+            self.assertEqual(speed[0].line, 14)
+            self.assertEqual(_findings_for(report, "EN-T1-SEAMLESS"), [])
+            self.assertEqual(_findings_for(report, "EN-T1-CUTTING"), [])
+            self.assertEqual(_findings_for(report, "RC-LNK-003"), [])
+
+    def test_four_space_and_tab_indented_code_masking(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            readme = root / "README.md"
+            readme.write_text(
+                """# Tool
+
+CLI tool description with 0 runtime deps.
+
+```bash
+tool run
+```
+
+Example indented snippet:
+
+    // blazingly fast lightweight helper
+    const mode = "blazingly fast";
+
+\t# tab indented blazingly fast lightweight block
+""",
+                encoding="utf-8",
+            )
+            report = auditor.audit_readme(readme, repo_root=root, archetype="cli", lang="en")
+            self.assertEqual(_findings_for(report, "EN-T1-SPEED"), [])
+            self.assertEqual(_findings_for(report, "ST-T2-VAGUE-ADJECTIVES"), [])
+            self.assertTrue(report.summary["passed"])
+
+            # List continuation with 4-space indent after blank line is NOT code and still scanned
+            list_readme = root / "README_list.md"
+            list_readme.write_text(
+                """# Tool
+
+CLI tool description.
+
+```bash
+tool run
+```
+
+- Feature:
+
+    This continuation is blazingly fast.
+""",
+                encoding="utf-8",
+            )
+            rep_list = auditor.audit_readme(list_readme, repo_root=root, archetype="cli", lang="en")
+            speed = _findings_for(rep_list, "EN-T1-SPEED")
+            self.assertEqual(len(speed), 1)
+            self.assertEqual(speed[0].line, 11)
+
+    def test_license_mismatch_ignores_comparative_mentions_in_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "LICENSE").write_text(MIT_LICENSE_TEXT, encoding="utf-8")
+
+            readme = root / "README.md"
+            readme.write_text(
+                """# Tool
+
+Unlike GPL-3.0, this runs in proprietary builds with 0 restrictions.
+Instead of Apache-2.0 or BSD-3-Clause, we avoid extra notices.
+Compare MIT vs GPL-3.0 before bundling.
+
+```bash
+tool run
+```
+""",
+                encoding="utf-8",
+            )
+            report = auditor.audit_readme(readme, repo_root=root, archetype="cli")
+            self.assertEqual(_findings_for(report, "TD-T3-LICENSE-MISMATCH"), [])
+            self.assertTrue(report.summary["passed"])
+
+            # Explicit fallback declaration claiming GPL-3.0 against MIT LICENSE still fails
+            readme_bad = root / "README_bad.md"
+            readme_bad.write_text(
+                """# Tool
+
+This project is licensed under the GPL-3.0 License.
+
+```bash
+tool run
+```
+""",
+                encoding="utf-8",
+            )
+            rep_bad = auditor.audit_readme(readme_bad, repo_root=root, archetype="cli")
+            lic_bad = _findings_for(rep_bad, "TD-T3-LICENSE-MISMATCH")
+            self.assertEqual(len(lic_bad), 1)
+            self.assertEqual(lic_bad[0].severity, "ERROR")
+            self.assertIn("GPL-3.0", lic_bad[0].message)
+
+    def test_zh_concise_why_calibration(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            readme = root / "README.md"
+            readme.write_text(
+                """# docscan
+
+本地纯文本检索工具，单文件运行且无外部依赖。
+
+```bash
+docscan ./notes
+```
+
+## 为什么做这个工具
+
+相比现有需要常驻后台服务的云端知识库，本工具单文件本地运行，在笔记本电脑上检索 5 万篇笔记耗时仅 12 毫秒且零外部依赖。
+""",
+                encoding="utf-8",
+            )
+            report = auditor.audit_readme(readme, repo_root=root, archetype="cli", lang="zh")
+            self.assertEqual(_findings_for(report, "ST-T2-FAKE-WHY"), [])
+            self.assertTrue(report.summary["passed"])
+
+            readme_bad = root / "README_bad.md"
+            readme_bad.write_text(
+                """# docscan
+
+本地纯文本检索工具，单文件运行且无外部依赖。
+
+```bash
+docscan ./notes
+```
+
+## 为什么用它
+
+因为非常好用。
+""",
+                encoding="utf-8",
+            )
+            rep_bad = auditor.audit_readme(readme_bad, repo_root=root, archetype="cli", lang="zh")
+            why_bad = _findings_for(rep_bad, "ST-T2-FAKE-WHY")
+            self.assertEqual(len(why_bad), 1)
+            self.assertEqual(why_bad[0].severity, "WARN")
+
+    def test_canonical_github_slug_and_score_85_gate(self) -> None:
+        self.assertEqual(auditor.github_slug("**Quick** `Start_v2`"), "quick-start_v2")
+        self.assertEqual(auditor.github_slug("What's New? (v2.0)"), "whats-new-v20")
+        self.assertEqual(auditor.github_slug("![icon](a.png) [Docs](b.md) & _Tips_"), "icon-docs--tips")
+        self.assertEqual(auditor.github_slug("快速开始 · Setup"), "快速开始--setup")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 3 warnings (3 skipped heading levels) -> score == 85 -> passed == True
+            readme_85 = root / "README_85.md"
+            readme_85.write_text(
+                """# Score85
+
+CLI tool description.
+
+```bash
+tool run
+```
+
+### Warn 1
+# Extra H1
+### Warn 2
+""",
+                encoding="utf-8",
+            )
+            rep_85 = auditor.audit_readme(readme_85, repo_root=root, archetype="cli")
+            self.assertEqual(rep_85.summary["errors"], 0)
+            self.assertEqual(rep_85.summary["warnings"], 3)
+            self.assertEqual(rep_85.summary["score"], 85)
+            self.assertTrue(rep_85.summary["passed"])
+
+            # 4 warnings -> score == 80 -> passed == False (canonical >= 85 gate)
+            readme_80 = root / "README_80.md"
+            readme_80.write_text(
+                readme_85.read_text(encoding="utf-8") + "\n## Reset Level\n#### Warn 4\n",
+                encoding="utf-8",
+            )
+            rep_80 = auditor.audit_readme(readme_80, repo_root=root, archetype="cli")
+            self.assertEqual(rep_80.summary["errors"], 0)
+            self.assertEqual(rep_80.summary["warnings"], 4)
+            self.assertEqual(rep_80.summary["score"], 80)
+            self.assertFalse(rep_80.summary["passed"])
+
 
 class TestCliIntegration(unittest.TestCase):
     def test_cli_json_text_and_strict_exit_codes(self) -> None:
@@ -964,6 +1623,86 @@ clidemo README.md
             self.assertEqual(res_strict.returncode, 1)
             self.assertIn("[RC-LAY-003]", res_strict.stdout)
             self.assertIn("Scorecard: FAIL", res_strict.stdout)
+
+    def test_cli_binary_encoding_utf16_and_missing_file_exit_2(self) -> None:
+        script = str(SCRIPTS_DIR / "audit_readme.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # 1) Missing README -> exit 2, clean stderr, no traceback
+            missing = root / "DOES_NOT_EXIST.md"
+            res_missing = subprocess.run(
+                [sys.executable, "-B", script, str(missing)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+            )
+            self.assertEqual(res_missing.returncode, 2)
+            self.assertIn("README file not found", res_missing.stderr)
+            self.assertNotIn("Traceback", res_missing.stderr)
+
+            # 2) Binary / NUL bytes -> exit 2, readable stderr, no traceback
+            bin_file = root / "README.bin"
+            bin_file.write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\xff\xfe")
+            res_bin = subprocess.run(
+                [sys.executable, "-B", script, str(bin_file)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+            )
+            self.assertEqual(res_bin.returncode, 2)
+            self.assertIn("appears to be a binary or non-UTF-8 file.", res_bin.stderr)
+            self.assertNotIn("Traceback", res_bin.stderr)
+
+            # 3) Non-UTF-8 Latin-1 file -> exit 2, no traceback
+            latin_file = root / "README_latin1.md"
+            latin_file.write_bytes(b"# Tool\n\ncaf\xe9 utility\n")
+            res_latin = subprocess.run(
+                [sys.executable, "-B", script, str(latin_file)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+            )
+            self.assertEqual(res_latin.returncode, 2)
+            self.assertIn("appears to be a binary or non-UTF-8 file.", res_latin.stderr)
+            self.assertNotIn("Traceback", res_latin.stderr)
+
+            # 4) Invalid UTF-16 / binary bytes 0xFF 0xFE 0x00 0x80 -> exit 2, no traceback
+            bad_utf16 = root / "README_bad16.md"
+            bad_utf16.write_bytes(b"\xff\xfe\x00\x80")
+            res_bad16 = subprocess.run(
+                [sys.executable, "-B", script, str(bad_utf16)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+            )
+            self.assertEqual(res_bad16.returncode, 2)
+            self.assertIn("appears to be a binary or non-UTF-8 file.", res_bad16.stderr)
+            self.assertNotIn("Traceback", res_bad16.stderr)
+
+            # 5) Valid UTF-16LE, UTF-16BE, and UTF-8-SIG BOM files decode cleanly and pass (exit 0)
+            valid_text = "# BomTool\n\nValid BOM-encoded README.\n\n```bash\nbomtool check\n```\n"
+            utf16_le = root / "README_utf16le.md"
+            utf16_le.write_bytes(valid_text.encode("utf-16"))
+            utf16_be = root / "README_utf16be.md"
+            utf16_be.write_bytes(b"\xfe\xff" + valid_text.encode("utf-16-be"))
+            utf8_sig = root / "README_utf8sig.md"
+            utf8_sig.write_bytes(b"\xef\xbb\xbf" + valid_text.encode("utf-8"))
+
+            for bom_path in (utf16_le, utf16_be, utf8_sig):
+                res_ok = subprocess.run(
+                    [sys.executable, "-B", script, str(bom_path), "--strict"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    check=False,
+                )
+                self.assertEqual(res_ok.returncode, 0, res_ok.stderr + res_ok.stdout)
+                self.assertIn("Score: 100/100", res_ok.stdout)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # Anti-Slop Copywriting & Reader Conversion Guardrails (EN + ZH)
 
-Operational guardrails mirroring `scripts/lint_slop.py`. Every generated or audited README must pass **`T1 = 0`**, **`T3 = 0`**, and **`Score >= 85/100`** (`max(0, 100 - 15*T1 - 5*T2 - 40*T3)`).
+Operational guardrails mirroring `scripts/audit_readme.py` (54 automated rules). Every generated or audited README must pass with **`0` errors** (`T1 = 0`, `T3 = 0`, and `0` GFM/VIS/SVG/LNK/LAY errors) and **`Score >= 85/100`** (`max(0, 100 - 25*T3_errors - 15*other_errors - 5*warnings)`; `--strict` requires `0` warnings).
 
 ## 1. The 10-Second Open-Source Conversion Funnel
 
@@ -32,7 +32,8 @@ Operational guardrails mirroring `scripts/lint_slop.py`. Every generated or audi
 | `EN-T1-ELEVATE` | EN | `elevate your`, `take your X to the next level`, `redefine the way`, `say goodbye to`, `look no further` |
 | `EN-T1-CUTTING` | EN | `cutting-edge`, `groundbreaking`, `next-gen(eration)`, `world-class`, `best-in-class`, `enterprise-grade` |
 | `EN-T1-SOLUTION` | EN | `comprehensive solution`, `all-in-one solution`, `robust and scalable`, `crafted with precision/care/love` |
-| `EN-T1-DIVE` | EN | `dive (right) into`, `delve into`, `in today's fast-paced/modern...`, `it's worth noting that`, `serves as a testament to`, `whether you're a X or a Y` |
+| `EN-T1-DIVE` | EN | `dive (right) into`, `delve into`, `in today's fast-paced/modern...`, `it's worth noting that`, `serves as a testament to` |
+| `EN-T1-WHETHER` | EN | `whether you're a X or a Y` |
 | `ZH-T1-ALLINONE` | ZH | `一站式`、`全链路`、`全方位`、`全栈赋能`、`生态闭环` |
 | `ZH-T1-EMPOWER` | ZH | `全面赋能`、`深度赋能`、`AI 赋能`、`赋能…(开发/工作流/业务/效率)`、`助力开发者` |
 | `ZH-T1-SEAMLESS` | ZH | `无缝衔接`、`无缝集成`、`无缝对接`、`开箱即用的极致体验`、`极致体验`、`丝滑体验` |
@@ -54,16 +55,18 @@ Operational guardrails mirroring `scripts/lint_slop.py`. Every generated or audi
 | `ST-T2-EMDASH-SPAM` | Em-dash cadence | `—` count `> max(3, word_count / 120)` → use periods, colons, or parentheses. |
 | `ST-T2-README-BLOAT` | Unstructured wall | Root README `> 500` lines with zero `docs/` links and zero `<details>` folding. |
 
-### Tier 3 — Trust Destroyers (`BLOCKER` · `-40 pts` · Hard Gate: `0`)
+### Tier 3 — Trust Destroyers (`ERROR` · `-25 pts` for `TD-T3-*` · `-15 pts` for `RC-*` · Hard Gate: `0`)
 
 1. **`TD-T3-UNBACKED-BENCH`:** Multiplier (`10x faster`, `50% smaller`, `快 5 倍`) with no table, benchmark script link, or hardware note within `±15` lines.
-2. **`TD-T3-PLACEHOLDER`:** Unresolved `yourusername`, `your-repo`, `example.com/your`, `path/to/image`, `[insert ...]`, `TODO`/`TBD`/`FIXME`.
-3. **`TD-T3-BROKEN-LOCAL-PATH`:** Any relative link or image failing a **case-sensitive** existence check.
-4. **`TD-T3-UNVERIFIED-CMD`:** CLI flags or `npm`/`pip`/`cargo` install commands not verified against manifests / `--help` / registry (default to source install if unpublished).
-5. **`TD-T3-BADGE-WALL`:** `> 6` badges in top 40 lines, or vanity badges (`PRs Welcome`, `Made with`, `Maintained`).
+2. **`RC-LNK-003` (Placeholders / Leaks):** Unresolved `yourusername`, `your-repo`, `example.com/your`, `path/to/image`, `[insert ...]`, `TODO`/`TBD`/`FIXME`, `localhost` links, or OS absolute paths.
+3. **`RC-LNK-001` (Broken Local Paths):** Any relative link or image failing a **case-sensitive** existence check.
+4. **`TD-T3-UNVERIFIED-CMD` *(Agent Code-Truth Gate — manual/agent check, not static regex)*:** CLI flags or `npm`/`pip`/`cargo` install commands verified against manifests / `--help` / registry (default to source install if unpublished).
+5. **`RC-LAY-001` (Badge Wall):** `> 6` badges (`WARN`; `> 10` is `ERROR`) in top `<= 50` lines, mixed styles, or vanity badges (`PRs Welcome`, `Made with`, `Maintained`).
 6. **`TD-T3-LICENSE-MISMATCH`:** Missing root `LICENSE*` or README license conflicting with `LICENSE` / manifest.
-7. **`TD-T3-RIGGED-TABLE`:** Comparison table (`>= 3` cols, `>= 4` rows) with self = `100%` ✅ and every competitor `< 35%` ✅.
-8. **`TD-T3-DARKMODE-HAZARD`:** Transparent dark-ink SVG/PNG without `<picture>` dark/light pairing or opaque card surface.
+7. **`TD-T3-RIGGED-TABLE`:** Comparison table (`>= 3` cols, `>= 3` feature rows) with self = `100%` ✅ and every competitor `< 35%` ✅.
+8. **`RC-VIS-001` (Dark-Mode Hazards):** Transparent dark/light-ink PNG/WebP without `<picture>` dark/light pairing or opaque card surface (paired with `RC-VIS-002..005` and `RC-SVG-*`).
+
+*Automated rule count in `scripts/audit_readme.py`: `54` (`9` `EN-T1-*` + `6` `ZH-T1-*` + `9` `ST-T2-*` + `3` `TD-T3-*` + `27` `RC-GFM/VIS/SVG/LNK/LAY-*`); `TD-T3-UNVERIFIED-CMD` is enforced at the Agent code-truth verification gate.*
 
 ## 4. Non-Goals & Honest Comparison Rules
 

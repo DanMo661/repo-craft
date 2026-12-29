@@ -152,6 +152,8 @@ Developers immediately distrust the classic SaaS landing-page comparison table w
 
 ## 3. Global Anti-Slop Lexicon & Detection Spec (EN + ZH)
 
+> **Implementation Note:** The draft linter filename `scripts/lint_slop.py` in this design spec was unified into [`scripts/audit_readme.py`](../scripts/audit_readme.py) in implementation (54 rules, scored via `max(0, 100 - 25*T3_errors - 15*other_errors - 5*warnings)`, passing on `0` errors and `Score >= 85`).
+
 This specification serves two roles simultaneously:
 1. **Copywriting Guardrails** loaded by the agent during drafting (`SKILL.md` / `references/anti-slop.md`).
 2. **Deterministic Python Linter Spec** (`scripts/lint_slop.py`) executed automatically after drafting to enforce hard gates before showing output to the user.
@@ -284,7 +286,7 @@ CLI Interface:
   > - ✨ **Seamless Experience**: Intuitive CLI that works effortlessly out of the box.
   > - 🛡️ **Enterprise-Grade Security**: Keeps your data safe and secure at all times.
 * **After (Sharp):**
-  > - **Single 3.8 MB static binary** (Rust, zero runtime dependencies); scans a 50,000-file monorepo in ~140 ms on M2 MacBook Pro ([benchmark](bench/run.sh)).
+  > - **Single 3.8 MB static binary** (Rust, zero runtime dependencies); scans a 50,000-file monorepo in ~140 ms on M2 MacBook Pro (`bench/run.sh`).
   > - **Strict read-only mode by default** — prints unified diffs to stdout; requires `--write` to touch disk.
   > - **Respects `.gitignore` and nested `.rgignore`** without extra config.
   > - **Offline execution** — makes zero network calls; verified by integration tests under `--unshare-net`.

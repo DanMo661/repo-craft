@@ -30,6 +30,7 @@ import re
 import statistics
 import sys
 from typing import Any, Iterable, Optional
+import unicodedata
 from urllib.parse import parse_qs, unquote, urlparse
 import xml.etree.ElementTree as ET
 
@@ -77,11 +78,21 @@ _LUM_DARK_DEFAULT = _rgb_luminance(0x0D, 0x11, 0x17)  # #0d1117
 _LUM_LIGHT_DEFAULT = _rgb_luminance(0xFF, 0xFF, 0xFF)  # #ffffff
 
 # Regexes for badges, fragile hosts, emojis, URLs
-_BADGE_HOST_RE = re.compile(
-    r"(?:img\.shields\.io|badgen\.net|badge\.fury\.io|codecov\.io/.*/badge|"
-    r"coveralls\.io/repos|pepy\.tech/badge|komarev\.com/ghpvc|hits\.seeyoufarm\.com|"
-    r"actions/workflows/[^/\s]+/badge\.svg|[^/\s]+badge\.svg(?:\?|$))",
-    re.IGNORECASE,
+_BADGE_EXACT_OR_SUBDOMAIN_HOSTS = (
+    "shields.io",
+    "badgen.net",
+    "badge.fury.io",
+    "hits.seeyoufarm.com",
+)
+_BADGE_HOST_PATH_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("codecov.io", re.compile(r"/badge", re.IGNORECASE)),
+    ("coveralls.io", re.compile(r"^/repos\b", re.IGNORECASE)),
+    ("pepy.tech", re.compile(r"^/badge", re.IGNORECASE)),
+    ("repology.org", re.compile(r"^/badge", re.IGNORECASE)),
+    ("deps.rs", re.compile(r"status\.svg$|/badge", re.IGNORECASE)),
+    ("komarev.com", re.compile(r"^/ghpvc", re.IGNORECASE)),
+    ("goreportcard.com", re.compile(r"^/badge/", re.IGNORECASE)),
+    ("github.com", re.compile(r"/actions/workflows/[^/]+/badge\.svg$", re.IGNORECASE)),
 )
 
 _VANITY_BADGE_RE = re.compile(
@@ -535,6 +546,7 @@ class ParsedMarkdown:
     video_sources: list[tuple[str, int, str]]
     tables: list[TableBlock]
     suppressions: dict[int, set[str]]  # 1-indexed line -> set of rule IDs (or "ALL")
+    uncommented_lines: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -589,7 +601,22 @@ def _is_os_abs_path(url: str) -> bool:
 
 
 def _is_badge_url(url: str) -> bool:
-    return bool(_BADGE_HOST_RE.search(url))
+    u = url.strip()
+    if not u:
+        return False
+    parsed = urlparse(u)
+    if parsed.scheme.lower() not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").lower()
+    if not host:
+        return False
+    if any(host == bh or host.endswith("." + bh) for bh in _BADGE_EXACT_OR_SUBDOMAIN_HOSTS):
+        return True
+    path = parsed.path or ""
+    for bh, path_pat in _BADGE_HOST_PATH_PATTERNS:
+        if (host == bh or host.endswith("." + bh)) and path_pat.search(path):
+            return True
+    return False
 
 
 def _strip_inline_code(line: str) -> str:
@@ -657,30 +684,20 @@ def _extract_sentence(text: str, start_idx: int, end_idx: int) -> str:
     return text[left:right]
 
 
-def github_slug(heading_text: str) -> str:
-    """Compute GitHub's heading anchor slug (supports Unicode / CJK)."""
-    s = heading_text.strip()
-    # Strip images ![alt](url) -> alt, links [label](url) -> label
-    s = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", s)
+def github_slug(text: str) -> str:
+    s = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", text)
     s = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", s)
-    # Strip HTML tags
     s = re.sub(r"<[^>]+>", "", s)
-    # Strip inline code backticks and emphasis markers
-    s = s.replace("`", "")
-    s = re.sub(r"\*\*([^*]+)\*\*", r"\1", s)
-    s = re.sub(r"__([^_]+)__", r"\1", s)
-    s = re.sub(r"(?<!\w)\*([^*]+)\*(?!\w)", r"\1", s)
-    s = re.sub(r"(?<!\w)_([^_]+)_(?!\w)", r"\1", s)
+    s = re.sub(r"`([^`]*)`", r"\1", s)
+    s = re.sub(r"(\*\*|__|~~)(.*?)\1", r"\2", s)
+    s = re.sub(r"(?<!\w)\*(.+?)\*(?!\w)", r"\1", s)
+    s = re.sub(r"(?<!\w)_(.+?)_(?!\w)", r"\1", s)
     s = s.lower()
-    # Keep Unicode word characters (letters/digits/CJK/underscore), spaces, and hyphens
-    cleaned: list[str] = []
+    out: list[str] = []
     for ch in s:
-        if ch == " ":
-            cleaned.append("-")
-        elif ch == "-" or ch == "_" or ch.isalnum():
-            cleaned.append(ch)
-        # Drop punctuation and emojis
-    return "".join(cleaned)
+        if ch.isalnum() or ch in (" ", "-", "_"):
+            out.append(ch)
+    return "".join(out).replace(" ", "-")
 
 
 def exists_case_sensitive(base_dir: Path, rel_path: str) -> tuple[bool, Optional[str]]:
@@ -1067,6 +1084,18 @@ class _ReadmeHTMLScanner(HTMLParser):
 # ============================================================================
 
 
+def _leading_indent_cols(line: str) -> int:
+    cols = 0
+    for ch in line:
+        if ch == " ":
+            cols += 1
+        elif ch == "\t":
+            cols += 4 - (cols % 4)
+        else:
+            break
+    return cols
+
+
 def parse_markdown(raw_text: str) -> ParsedMarkdown:
     lines = raw_text.splitlines()
     n = len(lines)
@@ -1138,68 +1167,142 @@ def parse_markdown(raw_text: str) -> ParsedMarkdown:
             )
         )
 
-    # Pass 2: HTML comments & repo-craft:ignore suppression pragmas
+    # Pass 1b: CommonMark 4-space indented code blocks (outside list continuations)
+    list_stack: list[tuple[int, int]] = []
+    in_indented_code = False
+    prev_blank_or_start = True
+
+    for idx, line in enumerate(lines):
+        if code_mask[idx]:
+            in_indented_code = False
+            prev_blank_or_start = False
+            continue
+
+        if not line.strip():
+            prev_blank_or_start = True
+            continue
+
+        indent = _leading_indent_cols(line)
+
+        if not in_indented_code:
+            while list_stack and indent < list_stack[-1][1]:
+                if indent >= list_stack[-1][0] and re.match(
+                    r"^[ \t]*(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$)", line
+                ):
+                    list_stack.pop()
+                    break
+                list_stack.pop()
+
+        required_code_indent = (list_stack[-1][1] + 4) if list_stack else 4
+
+        if in_indented_code:
+            if indent >= required_code_indent:
+                code_mask[idx] = True
+                prev_blank_or_start = False
+                continue
+            in_indented_code = False
+
+        if prev_blank_or_start and indent >= required_code_indent:
+            code_mask[idx] = True
+            in_indented_code = True
+            prev_blank_or_start = False
+            continue
+
+        m_list = re.match(r"^[ \t]*((?:[-*+])|(?:\d{1,9}[.)]))([ \t]+|$)", line)
+        if m_list:
+            base_col = list_stack[-1][1] if list_stack else 0
+            if indent < base_col + 4:
+                marker_len = len(m_list.group(1))
+                ws_after = len(m_list.group(2)) if m_list.group(2) else 1
+                if "\t" in m_list.group(2) or ws_after > 4:
+                    ws_after = 1
+                content_col = indent + marker_len + ws_after
+                list_stack.append((indent, content_col))
+
+        prev_blank_or_start = False
+
+    # Pass 2: HTML comments (including mid-line multi-line spans) & repo-craft:ignore pragmas
+    uncommented_lines: list[str] = list(lines)
     in_comment = False
     pending_ignores: set[str] = set()
 
     for idx, line in enumerate(lines):
         lno = idx + 1
         if code_mask[idx]:
+            uncommented_lines[idx] = ""
             continue
 
-        # Extract any repo-craft:ignore pragmas on this line
         pragma_tokens: set[str] = set()
         for pm in _IGNORE_PRAGMA_RE.finditer(line):
             for tok in _RULE_TOKEN_RE.findall(pm.group(1).upper()):
                 pragma_tokens.add(tok)
 
-        if not in_comment:
-            # Check if line starts/contains a multi-line comment
-            stripped = line.strip()
-            if stripped.startswith("<!--"):
-                if "-->" not in stripped[4:]:
+        out_chars: list[str] = []
+        i = 0
+        m_len = len(line)
+        saw_comment_on_line = in_comment
+
+        while i < m_len:
+            if not in_comment:
+                if line[i] == "`":
+                    j = i
+                    while j < m_len and line[j] == "`":
+                        j += 1
+                    ticks = j - i
+                    close = line.find("`" * ticks, j)
+                    if close != -1:
+                        out_chars.append(line[i : close + ticks])
+                        i = close + ticks
+                        continue
+                if line.startswith("<!--", i):
                     in_comment = True
-                    comment_mask[idx] = True
-                    if pragma_tokens:
-                        pending_ignores.update(pragma_tokens)
+                    saw_comment_on_line = True
+                    out_chars.append("    ")
+                    i += 4
                     continue
-                elif re.fullmatch(r"(?:<!--.*?-->\s*)+", stripped):
-                    # Pure comment line(s)
-                    comment_mask[idx] = True
-                    if pragma_tokens:
-                        pending_ignores.update(pragma_tokens)
+                out_chars.append(line[i])
+                i += 1
+            else:
+                if line.startswith("-->", i):
+                    in_comment = False
+                    out_chars.append("   ")
+                    i += 3
                     continue
-            # Line has real content (possibly with a trailing comment pragma)
-            if stripped:
-                if pending_ignores:
-                    suppressions.setdefault(lno, set()).update(pending_ignores)
-                    pending_ignores = set()
-                if pragma_tokens:
-                    suppressions.setdefault(lno, set()).update(pragma_tokens)
-            elif pragma_tokens:
-                pending_ignores.update(pragma_tokens)
-        else:
+                out_chars.append(" ")
+                i += 1
+
+        uncommented = "".join(out_chars)
+        uncommented_lines[idx] = uncommented
+
+        has_visible_content = bool(uncommented.strip())
+        if saw_comment_on_line and not has_visible_content:
             comment_mask[idx] = True
-            if pragma_tokens:
+
+        if pragma_tokens:
+            if has_visible_content:
+                suppressions.setdefault(lno, set()).update(pragma_tokens)
+            else:
                 pending_ignores.update(pragma_tokens)
-            if "-->" in line:
-                in_comment = False
+        elif has_visible_content and pending_ignores:
+            suppressions.setdefault(lno, set()).update(pending_ignores)
+            pending_ignores = set()
 
     # Pass 3: Masked prose lines & HTML-clean lines
     prose_lines: list[str] = [""] * n
     html_clean_lines: list[str] = [""] * n
-    for idx, line in enumerate(lines):
+    for idx in range(n):
         if code_mask[idx] or comment_mask[idx]:
             prose_lines[idx] = ""
             html_clean_lines[idx] = ""
             continue
-        html_clean_lines[idx] = _strip_inline_code(line)
+        u_line = uncommented_lines[idx]
+        html_clean_lines[idx] = _strip_inline_code(u_line)
         # Skip externally attributed blockquote lines (> "Quote..." or > “Quote...”)
-        s_line = line.strip()
+        s_line = u_line.strip()
         if re.match(r'^>\s*["“「]', s_line):
             prose_lines[idx] = ""
         else:
-            prose_lines[idx] = _mask_prose_line(line)
+            prose_lines[idx] = _mask_prose_line(u_line)
 
     # Pass 4: HTML parsing
     scanner = _ReadmeHTMLScanner()
@@ -1212,10 +1315,11 @@ def parse_markdown(raw_text: str) -> ParsedMarkdown:
     images: list[ImageRef] = list(scanner.images)
     ref_defs: dict[str, tuple[str, int]] = {}
 
-    for idx, line in enumerate(lines):
+    for idx in range(n):
         lno = idx + 1
         if code_mask[idx] or comment_mask[idx]:
             continue
+        line = uncommented_lines[idx]
 
         # Reference link definition: [id]: url "title"
         m_ref = re.match(r"^\s{0,3}\[([^\]]+)\]:\s*(\S+)", line)
@@ -1239,9 +1343,9 @@ def parse_markdown(raw_text: str) -> ParsedMarkdown:
             and not comment_mask[idx + 1]
             and line.strip()
             and not line.lstrip().startswith(("-", "*", "+", ">", "|", "<", "#"))
-            and re.match(r"^\s{0,3}(={2,}|-{2,})\s*$", lines[idx + 1])
+            and re.match(r"^\s{0,3}(={2,}|-{2,})\s*$", uncommented_lines[idx + 1])
         ):
-            lvl = 1 if "=" in lines[idx + 1] else 2
+            lvl = 1 if "=" in uncommented_lines[idx + 1] else 2
             headings_raw.append((lvl, lno, line.strip()))
 
         # Inline Markdown links & images
@@ -1250,11 +1354,11 @@ def parse_markdown(raw_text: str) -> ParsedMarkdown:
         images.extend(md_imgs)
 
     # Resolve reference-style images ![alt][id] and links [text][id]
-    for idx, line in enumerate(lines):
+    for idx in range(n):
         lno = idx + 1
         if code_mask[idx] or comment_mask[idx]:
             continue
-        clean = _strip_inline_code(line)
+        clean = _strip_inline_code(uncommented_lines[idx])
         for m in re.finditer(r"(!?)\[([^\]]+)\]\[([^\]]*)\]", clean):
             is_img = m.group(1) == "!"
             label = m.group(2)
@@ -1310,16 +1414,23 @@ def parse_markdown(raw_text: str) -> ParsedMarkdown:
             idx += 1
             continue
         if (
-            "|" in lines[idx]
+            "|" in uncommented_lines[idx]
             and not code_mask[idx + 1]
-            and _is_table_separator(lines[idx + 1])
+            and not comment_mask[idx + 1]
+            and _is_table_separator(uncommented_lines[idx + 1])
         ):
-            headers = _split_md_table_row(lines[idx])
+            headers = _split_md_table_row(uncommented_lines[idx])
             start_lno = idx + 1
             rows: list[list[str]] = []
             j = idx + 2
-            while j < n and not code_mask[j] and "|" in lines[j] and lines[j].strip():
-                rows.append(_split_md_table_row(lines[j]))
+            while (
+                j < n
+                and not code_mask[j]
+                and not comment_mask[j]
+                and "|" in uncommented_lines[j]
+                and uncommented_lines[j].strip()
+            ):
+                rows.append(_split_md_table_row(uncommented_lines[j]))
                 j += 1
             tables.append(
                 TableBlock(
@@ -1350,6 +1461,7 @@ def parse_markdown(raw_text: str) -> ParsedMarkdown:
         video_sources=scanner.video_sources,
         tables=tables,
         suppressions=suppressions,
+        uncommented_lines=uncommented_lines,
     )
 
 
@@ -1508,14 +1620,17 @@ def check_gfm(parsed: ParsedMarkdown, readme_disp: str) -> list[Finding]:
 
     # RC-GFM-003: CommonMark Blank-Line Trap
     _html_block_opener_re = re.compile(
-        r"^\s*(?:<(?:div|p|details)\b[^>]*>|(?:<summary\b[^>]*>.*?)?</summary>)\s*$",
+        r"^\s*(?:"
+        r"<(?:div|p|details)\b[^>]*>(?:\s*<summary\b[^>]*>.*?</summary>)?"
+        r"|(?:<summary\b[^>]*>.*?)?</summary>"
+        r")\s*$",
         re.IGNORECASE,
     )
     _md_block_or_inline_re = re.compile(
         r"^\s*(?:#{1,6}\s+|```|~~~|\|.+\||[-*+]\s+\S|\d+\.\s+\S|>\s+\S)|"
         r"(?:\*\*[^*\n]+\*\*|(?<!\w)__[^_\n]+__(?!\w)|!?\[[^\]\n]+\]\([^)\n]+\)|`[^`\n]+`)"
     )
-    lines = parsed.lines
+    lines = parsed.uncommented_lines or parsed.lines
     n = len(lines)
     for idx in range(n - 1):
         if parsed.code_mask[idx] or parsed.comment_mask[idx]:
@@ -2172,7 +2287,10 @@ def check_visual(
 
     # RC-VIS-006: Optional Social Preview Verification (--check-social-preview)
     if social_preview_path is not None:
-        sp_disp = _rel_display(social_preview_path, repo_root)
+        try:
+            sp_disp = social_preview_path.resolve().relative_to(repo_root.resolve()).as_posix()
+        except ValueError:
+            sp_disp = social_preview_path.name
         if not social_preview_path.is_file():
             findings.append(
                 Finding(
@@ -2181,7 +2299,7 @@ def check_visual(
                     file=sp_disp,
                     line=1,
                     message=f"Social preview image not found: {sp_disp}",
-                    fix_hint="Generate a 1280x640 opaque PNG (< 1 MB) at docs/assets/social-preview.png.",
+                    fix_hint="Generate a 1280x640 opaque PNG (< 1 MB) at assets/social-preview.png.",
                     auto_fixable=False,
                 )
             )
@@ -2257,14 +2375,28 @@ def check_visual(
                                 )
                             )
                 except Exception as exc:
+                    err_msg = str(exc)
+                    for path_variant in {
+                        str(social_preview_path),
+                        str(social_preview_path.resolve()),
+                        social_preview_path.as_posix(),
+                        social_preview_path.resolve().as_posix(),
+                    }:
+                        if path_variant:
+                            err_msg = err_msg.replace(path_variant, sp_disp)
+                    err_msg = re.sub(
+                        r"[A-Za-z]:\\[^\s'\"]+|/(?:Users|home|tmp|var)/[^\s'\"]+",
+                        lambda m: Path(m.group(0)).name,
+                        err_msg,
+                    )
                     findings.append(
                         Finding(
                             rule_id="RC-VIS-006",
                             severity="ERROR",
                             file=sp_disp,
                             line=1,
-                            message=f"Could not decode social preview image: {exc}",
-                            fix_hint="Regenerate a valid 1280x640 opaque PNG.",
+                            message=f"Could not decode social preview image: {err_msg}",
+                            fix_hint="Regenerate a valid 1280x640 opaque PNG at assets/social-preview.png.",
                             auto_fixable=False,
                         )
                     )
@@ -2538,6 +2670,41 @@ _OS_PATH_LEAK_RE = re.compile(
 )
 
 
+def _validate_anchor_target(
+    frag: str,
+    raw_url: str,
+    line_no: int,
+    parsed: ParsedMarkdown,
+    readme_disp: str,
+    seen_lnk2: set[tuple[str, int]],
+    findings: list[Finding],
+) -> None:
+    if re.match(r"^gh-(?:dark|light)-mode-only$", frag, re.IGNORECASE):
+        return  # Reported by RC-VIS-002
+    if not frag:
+        return
+    frag_norm = frag.lower()
+    if (
+        frag not in parsed.valid_anchors
+        and frag_norm not in parsed.valid_anchors
+        and frag_norm.lstrip("-") not in parsed.valid_anchors
+    ):
+        key = (raw_url, line_no)
+        if key not in seen_lnk2:
+            seen_lnk2.add(key)
+            findings.append(
+                Finding(
+                    rule_id="RC-LNK-002",
+                    severity="ERROR",
+                    file=readme_disp,
+                    line=line_no,
+                    message=f"Broken internal anchor link '{raw_url}' (no matching heading or HTML id/name).",
+                    fix_hint="Update the fragment to match an existing heading slug or add an explicit <a id=\"...\">.",
+                    auto_fixable=False,
+                )
+            )
+
+
 def check_links(
     parsed: ParsedMarkdown,
     readme_path: Path,
@@ -2546,6 +2713,7 @@ def check_links(
 ) -> list[Finding]:
     findings: list[Finding] = []
     readme_dir = readme_path.parent
+    readme_resolved = readme_path.resolve()
 
     # Collect all targets (links + images) for RC-LNK-001, RC-LNK-002, RC-LNK-003
     all_targets: list[tuple[str, int, str]] = []
@@ -2599,31 +2767,10 @@ def check_links(
 
         # Internal #anchor link -> RC-LNK-002
         if u.startswith("#"):
-            if re.match(r"^#gh-(?:dark|light)-mode-only$", u, re.IGNORECASE):
-                continue  # Reported by RC-VIS-002
             frag = unquote(u[1:]).strip()
-            if not frag:
-                continue
-            frag_norm = frag.lower()
-            if (
-                frag not in parsed.valid_anchors
-                and frag_norm not in parsed.valid_anchors
-                and frag_norm.lstrip("-") not in parsed.valid_anchors
-            ):
-                key = (u, line_no)
-                if key not in seen_lnk2:
-                    seen_lnk2.add(key)
-                    findings.append(
-                        Finding(
-                            rule_id="RC-LNK-002",
-                            severity="ERROR",
-                            file=readme_disp,
-                            line=line_no,
-                            message=f"Broken internal anchor link '{u}' (no matching heading or HTML id/name).",
-                            fix_hint="Update the fragment to match an existing heading slug or add an explicit <a id=\"...\">.",
-                            auto_fixable=False,
-                        )
-                    )
+            _validate_anchor_target(
+                frag, u, line_no, parsed, readme_disp, seen_lnk2, findings
+            )
             continue
 
         if _is_external_url(u):
@@ -2633,10 +2780,34 @@ def check_links(
         if re.search(r"path/to/(?:image|screenshot|demo|logo|video)", u, re.IGNORECASE):
             continue
 
-        # RC-LNK-001: Relative file/asset link (case-sensitive!)
-        clean_path = unquote(u.split("#", 1)[0].split("?", 1)[0]).strip()
+        raw_path, _, raw_frag = u.partition("#")
+        clean_path = unquote(raw_path.split("?", 1)[0]).strip()
         if not clean_path:
             continue
+
+        # Reject Windows backslash separators in local relative paths
+        if "\\" in clean_path:
+            key = (clean_path, line_no)
+            if key not in seen_lnk1:
+                seen_lnk1.add(key)
+                posix_candidate = clean_path.replace("\\", "/")
+                findings.append(
+                    Finding(
+                        rule_id="RC-LNK-001",
+                        severity="ERROR",
+                        file=readme_disp,
+                        line=line_no,
+                        message=(
+                            f"Windows backslash in relative {kind} path '{clean_path}': "
+                            "Use POSIX forward slashes '/' instead of Windows backslashes '\\' so links resolve on GitHub Linux."
+                        ),
+                        fix_hint=f"Replace backslashes with POSIX forward slashes: '{posix_candidate}'.",
+                        auto_fixable=True,
+                    )
+                )
+            continue
+
+        # RC-LNK-001: Relative file/asset link (case-sensitive!)
         if clean_path.startswith("/"):
             base = repo_root
             rel = clean_path.lstrip("/")
@@ -2669,14 +2840,18 @@ def check_links(
                         auto_fixable=actual is not None,
                     )
                 )
+        elif raw_frag and (base / rel).resolve() == readme_resolved:
+            frag = unquote(raw_frag).strip()
+            _validate_anchor_target(
+                frag, u, line_no, parsed, readme_disp, seen_lnk2, findings
+            )
 
     # RC-LNK-003: Placeholders & OS absolute path leaks across non-code lines
-    for idx, line in enumerate(parsed.lines):
+    scan_lines = parsed.uncommented_lines or parsed.lines
+    for idx, line in enumerate(scan_lines):
         lno = idx + 1
         if parsed.code_mask[idx] or parsed.comment_mask[idx] or lno in seen_lnk3_lines:
             continue
-        # Strip HTML comments on the line; check both prose & URLs (excluding inline code for placeholders,
-        # but checking OS path leaks even in inline text outside fenced code blocks)
         no_comments = re.sub(r"<!--.*?-->", " ", line)
         no_inline_code = _strip_inline_code(no_comments)
 
@@ -2836,12 +3011,13 @@ def check_layout(
     ]
     has_desc = bool(desc_lines)
 
+    layout_lines = parsed.uncommented_lines or parsed.lines
     has_visual_above_fold = any(
         (not im.is_badge) and im.line <= top_limit for im in parsed.images
     ) or any(
         ev.tag == "video" and ev.line <= top_limit for ev in parsed.html_tags
     ) or any(
-        "https://github.com/user-attachments/assets/" in parsed.lines[i]
+        "https://github.com/user-attachments/assets/" in layout_lines[i]
         for i in range(top_limit)
     ) or any(
         blk.lang == "mermaid" and blk.start_line <= top_limit for blk in parsed.fenced_blocks
@@ -2873,7 +3049,20 @@ def check_layout(
                         )
                     )
 
-    if len(parsed.lines) >= 10:
+    non_empty_lines = [ln for ln in parsed.lines if ln.strip()]
+    if not non_empty_lines:
+        findings.append(
+            Finding(
+                rule_id="RC-LAY-002",
+                severity="ERROR",
+                file=readme_disp,
+                line=1,
+                message="README is empty.",
+                fix_hint="Add project title (H1), concise 1-2 sentence description, and visual/code proof.",
+                auto_fixable=False,
+            )
+        )
+    else:
         missing_atf: list[str] = []
         if not has_title:
             missing_atf.append("project title (H1)")
@@ -3099,25 +3288,120 @@ def check_layout(
 # ============================================================================
 
 
-def _detect_license_from_text(text: str, in_license_section: bool = False) -> Optional[str]:
+_COMPARATIVE_OR_NEGATED_LICENSE_RE = re.compile(
+    r"(?:"
+    r"\b(?:unlike|instead\s+of|rather\s+than|compared\s+(?:to|with)|versus|vs\.?|"
+    r"incompatible\s+with|alternative\s+to)\b|"
+    r"\b(?:not|no\s+longer|never|without)\s+(?:licensed\s+under|released\s+under|"
+    r"distributed\s+under|using|the\s+)?(?:GNU|AGPL|GPL|LGPL|Apache|BSD|MPL|ISC|MIT|Unlicense|CC0)\b|"
+    r"\bnot\s+(?:licensed|released|distributed)\b|"
+    r"(?:不同于|相比|相较|而不是|而非|并非|不再(?:采用|使用)|区别于)"
+    r")",
+    re.IGNORECASE,
+)
+
+_LICENSE_SECTION_PATS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("AGPL-3.0", re.compile(r"\bAGPL\b", re.IGNORECASE)),
+    ("GPL-3.0", re.compile(r"\bGPL[\s-]*v?3\b", re.IGNORECASE)),
+    ("GPL-2.0", re.compile(r"\bGPL[\s-]*v?2\b", re.IGNORECASE)),
+    ("APACHE-2.0", re.compile(r"\bApache\b", re.IGNORECASE)),
+    ("BSD-3-CLAUSE", re.compile(r"\bBSD[\s-]*3\b", re.IGNORECASE)),
+    ("BSD-2-CLAUSE", re.compile(r"\bBSD[\s-]*2\b", re.IGNORECASE)),
+    ("MPL-2.0", re.compile(r"\bMPL\b", re.IGNORECASE)),
+    ("ISC", re.compile(r"\bISC\b")),
+    ("MIT", re.compile(r"\bMIT\b")),
+)
+
+
+def _is_comparative_license_mention(text: str, start: int, end: int) -> bool:
+    clause_sep = re.compile(r"[,.;!?()\[\]\n，。；！？（）]")
+    left = 0
+    for m in clause_sep.finditer(text, 0, start):
+        left = m.end()
+    m_right = clause_sep.search(text, end)
+    right = m_right.start() if m_right else len(text)
+    clause = text[left:right]
+    if _COMPARATIVE_OR_NEGATED_LICENSE_RE.search(clause):
+        return True
+    after = text[end : min(len(text), end + 24)]
+    if re.match(r"^\s*(?:vs\.?|versus|instead|相比)\b", after, re.IGNORECASE):
+        return True
+    return False
+
+
+def _match_license_family(text: str, allow_bare: bool = False) -> Optional[str]:
+    norm = text.replace("--", "-").replace("_", " ").replace("%20", " ")
     for fam, pat in _LICENSE_PATTERNS:
-        if pat.search(text):
-            return fam
-    if in_license_section:
-        section_pats: tuple[tuple[str, re.Pattern[str]], ...] = (
-            ("AGPL-3.0", re.compile(r"\bAGPL\b", re.IGNORECASE)),
-            ("GPL-3.0", re.compile(r"\bGPL[\s-]*v?3\b", re.IGNORECASE)),
-            ("GPL-2.0", re.compile(r"\bGPL[\s-]*v?2\b", re.IGNORECASE)),
-            ("APACHE-2.0", re.compile(r"\bApache\b", re.IGNORECASE)),
-            ("BSD-3-CLAUSE", re.compile(r"\bBSD[\s-]*3\b", re.IGNORECASE)),
-            ("BSD-2-CLAUSE", re.compile(r"\bBSD[\s-]*2\b", re.IGNORECASE)),
-            ("MPL-2.0", re.compile(r"\bMPL\b", re.IGNORECASE)),
-            ("ISC", re.compile(r"\bISC\b")),
-            ("MIT", re.compile(r"\bMIT\b")),
-        )
-        for fam, pat in section_pats:
-            if pat.search(text):
+        for m in pat.finditer(norm):
+            if not _is_comparative_license_mention(norm, m.start(), m.end()):
                 return fam
+    if allow_bare:
+        for fam, pat in _LICENSE_SECTION_PATS:
+            for m in pat.finditer(norm):
+                if not _is_comparative_license_mention(norm, m.start(), m.end()):
+                    return fam
+    return None
+
+
+def _detect_license_from_text(text: str, in_license_section: bool = False) -> Optional[str]:
+    return _match_license_family(text, allow_bare=in_license_section)
+
+
+def _detect_license_fallback(line: str) -> Optional[str]:
+    """Detect license only from explicit license declarations or license badges."""
+    # 1. Shields.io / Badgen license badge URLs
+    for m in re.finditer(r"badge/licen[cs]e[-/]([^/\s?&)\"'>]+)", line, re.IGNORECASE):
+        if not _is_comparative_license_mention(line, m.start(), m.end()):
+            fam = _match_license_family(m.group(1), allow_bare=True)
+            if fam:
+                return fam
+
+    # 2. Explicit 'License: <LIC>' or 'License - <LIC>' (including [![License: MIT](...)])
+    for m in re.finditer(
+        r"(?:^|[\s\[(/*])licen[cs]e(?:\*\*)?\s*[:：\-–]\s*(?:\*\*|`)?([A-Za-z0-9_. -]{2,35})",
+        line,
+        re.IGNORECASE,
+    ):
+        if not _is_comparative_license_mention(line, m.start(), m.end()):
+            fam = _match_license_family(m.group(1), allow_bare=True)
+            if fam:
+                return fam
+
+    # 3. Explicit English declaration phrases ('licensed under ...', 'under the <LIC> license')
+    for m in re.finditer(
+        r"\b(?:(?:licen[cs]ed?|released|distributed|published|available)\s+under(?:\s+the)?|under\s+the)\s+([^.,;!?()\n]{2,50})",
+        line,
+        re.IGNORECASE,
+    ):
+        if not _is_comparative_license_mention(line, m.start(), m.end()):
+            fam = _match_license_family(m.group(1), allow_bare=True)
+            if fam:
+                return fam
+
+    # 4. Explicit Chinese declaration phrases ('开源协议/许可协议/许可证', '遵循/采用 <LIC>')
+    zh_pats = (
+        re.compile(r"(?:遵循|采用|基于|使用)\s*(?:\[|\*\*|`)?([^\s，。；！？,.\n\]`]{2,30})"),
+        re.compile(r"(?:开源协议|许可协议|许可证)\s*[:：是为]?\s*(?:\[|\*\*|`)?([A-Za-z0-9_.\- ]{2,30})"),
+        re.compile(r"([A-Za-z0-9_.\- ]{2,30})\s*(?:开源协议|许可协议|许可证)"),
+    )
+    for pat in zh_pats:
+        for m in pat.finditer(line):
+            if not _is_comparative_license_mention(line, m.start(), m.end()):
+                fam = _match_license_family(m.group(1), allow_bare=True)
+                if fam:
+                    return fam
+
+    # 5. Direct link to LICENSE file whose link text names the license (e.g., [MIT](LICENSE))
+    for m in re.finditer(
+        r"\[([^\]]{2,30})\]\((?:\./)?LICEN[CS]E(?:\.[A-Za-z0-9]+)?\)",
+        line,
+        re.IGNORECASE,
+    ):
+        if not _is_comparative_license_mention(line, m.start(), m.end()):
+            fam = _match_license_family(m.group(1), allow_bare=True)
+            if fam:
+                return fam
+
     return None
 
 
@@ -3241,10 +3525,11 @@ def check_antislop(
     # ------------------------------------------------------------------
 
     # ST-T2-EMOJI-BULLETS: >= 4 consecutive `🚀 **Bold**:` list items
+    scan_lines = parsed.uncommented_lines or parsed.lines
     run_count = 0
     run_start_line = 0
     reported_emoji_bullet = False
-    for idx, line in enumerate(parsed.lines):
+    for idx, line in enumerate(scan_lines):
         lno = idx + 1
         if parsed.code_mask[idx] or parsed.comment_mask[idx]:
             run_count = 0
@@ -3307,7 +3592,7 @@ def check_antislop(
             hits = [
                 lno
                 for lno in range(s_line + 1, e_line + 1)
-                if not parsed.code_mask[lno - 1] and hygiene_label_re.match(parsed.lines[lno - 1])
+                if not parsed.code_mask[lno - 1] and hygiene_label_re.match(scan_lines[lno - 1])
             ]
             if len(hits) >= 2:
                 findings.append(
@@ -3338,7 +3623,9 @@ def check_antislop(
                 )
             )
             has_number = bool(re.search(r"\d+", body))
-            if len(body) < 120 or (not has_comparison and not has_number):
+            cjk_chars = len(re.findall(r"[\u4e00-\u9fff]", body))
+            effective_len = len(body) + 2 * cjk_chars
+            if effective_len < 120 or (not has_comparison and not has_number):
                 findings.append(
                     Finding(
                         rule_id="ST-T2-FAKE-WHY",
@@ -3353,8 +3640,8 @@ def check_antislop(
 
     # ST-T2-TEMPLATE-ROT: Boilerplate leftovers
     non_code_text_lines = [
-        (idx + 1, parsed.lines[idx])
-        for idx in range(len(parsed.lines))
+        (idx + 1, scan_lines[idx])
+        for idx in range(len(scan_lines))
         if not parsed.code_mask[idx] and not parsed.comment_mask[idx]
     ]
     template_line_re = re.compile(
@@ -3566,23 +3853,23 @@ def check_antislop(
     readme_license_line = 1
     # Check License section first
     for h, s_line, e_line in sections:
-        if re.search(r"(?:licen[cs]e|开源协议|许可证)", h.text, re.IGNORECASE):
+        if re.search(r"(?:licen[cs]e|开源协议|许可协议|许可证)", h.text, re.IGNORECASE):
             sec_text = "\n".join(
-                parsed.lines[lno - 1]
+                scan_lines[lno - 1]
                 for lno in range(s_line + 1, e_line + 1)
-                if not parsed.code_mask[lno - 1]
+                if not parsed.code_mask[lno - 1] and not parsed.comment_mask[lno - 1]
             )
             lic = _detect_license_from_text(sec_text, in_license_section=True)
             if lic:
                 readme_license = lic
                 readme_license_line = h.line
                 break
-    # Fallback: check entire README (badges or prose)
+    # Fallback: check explicit license declarations or badges across README
     if readme_license is None:
-        for idx, line in enumerate(parsed.lines):
+        for idx, line in enumerate(scan_lines):
             if parsed.code_mask[idx] or parsed.comment_mask[idx]:
                 continue
-            lic = _detect_license_from_text(line)
+            lic = _detect_license_fallback(line)
             if lic:
                 readme_license = lic
                 readme_license_line = idx + 1
@@ -3683,7 +3970,8 @@ def _has_benchmark_backing(parsed: ParsedMarkdown, line_no: int, window: int = 1
                 return True
 
     # 2. Benchmark link or hardware/dataset footnote inside [lo, hi]
-    chunk = "\n".join(parsed.lines[lo - 1 : hi])
+    chunk_lines = parsed.uncommented_lines or parsed.lines
+    chunk = "\n".join(chunk_lines[lo - 1 : hi])
     if _BENCH_LINK_RE.search(chunk):
         return True
     if _BENCH_HARDWARE_RE.search(chunk):
@@ -3716,6 +4004,79 @@ def compute_score(findings: list[Finding]) -> int:
     return max(0, 100 - penalty)
 
 
+class ReadmeDecodeError(ValueError):
+    """Raised when a README file appears to be binary or invalidly encoded."""
+
+
+def _has_control_garbage(text: str) -> bool:
+    for ch in text:
+        code = ord(ch)
+        if code < 32 and ch not in ("\n", "\r", "\t"):
+            return True
+        if 0x7F <= code <= 0x9F:
+            return True
+        if code in (0xFFFE, 0xFFFF, 0xFFFD) or 0xD800 <= code <= 0xDFFF:
+            return True
+    return False
+
+
+def _read_readme_text(readme_path: Path, display_path: Optional[Path] = None) -> str:
+    label = display_path if display_path is not None else readme_path
+    try:
+        raw = readme_path.read_bytes()
+    except OSError as exc:
+        raise ReadmeDecodeError(f"Error: Unable to read {label}: {exc}") from exc
+
+    if not raw:
+        return ""
+
+    if raw.startswith(b"\xef\xbb\xbf"):
+        if b"\x00" in raw:
+            raise ReadmeDecodeError(
+                f"Error: {label} appears to be a binary or non-UTF-8 file."
+            )
+        try:
+            return raw.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise ReadmeDecodeError(
+                f"Error: {label} appears to be a binary or non-UTF-8 file."
+            ) from exc
+
+    if raw.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        raise ReadmeDecodeError(
+            f"Error: {label} appears to be a binary or non-UTF-8 file."
+        )
+
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            text = raw.decode("utf-16")
+        except UnicodeDecodeError as exc:
+            raise ReadmeDecodeError(
+                f"Error: {label} appears to be a binary or non-UTF-8 file."
+            ) from exc
+        if (
+            _has_control_garbage(text)
+            or (len(text) < 2 and not text.isascii())
+            or any(unicodedata.category(ch) in ("Cn", "Cs") for ch in text)
+        ):
+            raise ReadmeDecodeError(
+                f"Error: {label} appears to be a binary or non-UTF-8 file."
+            )
+        return text
+
+    if b"\x00" in raw:
+        raise ReadmeDecodeError(
+            f"Error: {label} appears to be a binary or non-UTF-8 file."
+        )
+
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ReadmeDecodeError(
+            f"Error: {label} appears to be a binary or non-UTF-8 file."
+        ) from exc
+
+
 def audit_readme(
     readme_path: Path,
     repo_root: Optional[Path] = None,
@@ -3728,7 +4089,7 @@ def audit_readme(
     root_resolved = (repo_root or readme_resolved.parent).resolve()
     readme_disp = _rel_display(readme_resolved, root_resolved)
 
-    raw_text = readme_resolved.read_text(encoding="utf-8")
+    raw_text = _read_readme_text(readme_resolved, display_path=readme_path)
     parsed = parse_markdown(raw_text)
 
     detected_lang = detect_lang(parsed) if lang == "auto" else lang
@@ -3761,9 +4122,10 @@ def audit_readme(
     warning_count = sum(1 for f in filtered if f.severity == "WARN")
     info_count = sum(1 for f in filtered if f.severity == "INFO")
     score = compute_score(filtered)
-    passed = (error_count == 0 and score >= 80) and (not strict or warning_count == 0)
+    passed = (error_count == 0 and score >= 85) and (not strict or warning_count == 0)
 
     prose_joined = "\n".join(parsed.prose_lines)
+    alert_scan_lines = parsed.uncommented_lines or parsed.lines
     metrics = {
         "line_count": len(parsed.lines),
         "word_count": len(re.findall(r"\b[A-Za-z0-9_'-]+\b", prose_joined)),
@@ -3772,7 +4134,7 @@ def audit_readme(
         "badge_count": sum(1 for im in parsed.images if im.is_badge),
         "alert_count": sum(
             1
-            for idx, ln in enumerate(parsed.lines)
+            for idx, ln in enumerate(alert_scan_lines)
             if not parsed.code_mask[idx] and re.match(r"^>\s*\[![A-Za-z0-9_-]+\]\s*$", ln)
         ),
         "mermaid_count": sum(1 for b in parsed.fenced_blocks if b.lang == "mermaid"),
@@ -3905,14 +4267,18 @@ def main(argv: Optional[list[str]] = None) -> int:
     repo_root = Path(args.repo_root) if args.repo_root else readme_path.resolve().parent
     social_preview = Path(args.social_preview) if args.social_preview else None
 
-    report = audit_readme(
-        readme_path=readme_path,
-        repo_root=repo_root,
-        archetype=args.archetype,
-        lang=args.lang,
-        social_preview_path=social_preview,
-        strict=args.strict,
-    )
+    try:
+        report = audit_readme(
+            readme_path=readme_path,
+            repo_root=repo_root,
+            archetype=args.archetype,
+            lang=args.lang,
+            social_preview_path=social_preview,
+            strict=args.strict,
+        )
+    except ReadmeDecodeError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
 
     out_fmt = "json" if args.json_flag else args.format
     if out_fmt == "json":

@@ -893,7 +893,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Mine group1 cli/library/ai-agent repos.")
     parser.add_argument(
         "--out",
-        default=r"d:\Work_Project\ZCodeProject\repo-craft\research\data\group1_cli_lib_ai.json",
+        default=str(Path(__file__).resolve().parents[1] / "data" / "group1_cli_lib_ai.json"),
         help="Output JSON path",
     )
     parser.add_argument(

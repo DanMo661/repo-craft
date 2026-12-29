@@ -14,7 +14,7 @@ Multi-entry product launchpad. Route visitors into the right surface immediately
 | **2026 Signals** | MCP, Skills, `llms.txt` | **`48%` mention MCP** · **`24%` mention Skills** |
 
 - **Topic Rule:** OpenAI/Anthropic megabrands skip topics (`24%` zero-topic in cohort), but indie/growth repos (`browser-use`, `dify`, `vllm`, `firecrawl`) pack `10–18` precise topics — **always set topics** on non-megabrand repos.
-- **Recommended Presets:** `product-studio` (GUI/workflow agent platforms), `terminal-hacker` (terminal coding agents), `editorial-docs` (agent SDKs, inference engines). See `references/visual-presets.md`.
+- **Recommended Presets:** Primary `craft-badge` (for skills, MCP servers, and compact tools) or `product-studio` (for full web/UI agent platforms); fallback `terminal-hacker` (terminal coding agents) or `editorial-docs` (agent SDKs and inference engines). See `references/visual-presets.md`.
 
 ## Above-the-Fold Formula (Lines 1–45)
 

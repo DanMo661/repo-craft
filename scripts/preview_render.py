@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import html
+import html.entities
 import os
 import re
 import shutil
@@ -219,21 +220,25 @@ ALLOWED_ATTRS: dict[str, set[str]] = {
 # ---------------------------------------------------------------------------
 
 
-def github_slug(text: str, seen: dict[str, int]) -> str:
-    """Replicate GitHub's heading anchor slugification + deduplication."""
-    plain = re.sub(r"<[^>]+>", "", text)
-    plain = re.sub(r"`([^`]+)`", r"\1", plain)
-    plain = re.sub(r"!\[([^\]]*)\]\([^)]+\)", r"\1", plain)
-    plain = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", plain)
-    plain = plain.strip().lower()
-    # Keep unicode letters/digits, spaces, and hyphens
-    cleaned_chars: list[str] = []
-    for ch in plain:
+def github_slug(text: str) -> str:
+    s = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    s = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", s)
+    s = re.sub(r"<[^>]+>", "", s)
+    s = re.sub(r"`([^`]*)`", r"\1", s)
+    s = re.sub(r"(\*\*|__|~~)(.*?)\1", r"\2", s)
+    s = re.sub(r"(?<!\w)\*(.+?)\*(?!\w)", r"\1", s)
+    s = re.sub(r"(?<!\w)_(.+?)_(?!\w)", r"\1", s)
+    s = s.lower()
+    out: list[str] = []
+    for ch in s:
         if ch.isalnum() or ch in (" ", "-", "_"):
-            cleaned_chars.append(ch)
-    slug = "".join(cleaned_chars).strip().replace(" ", "-")
-    if not slug:
-        slug = "section"
+            out.append(ch)
+    return "".join(out).replace(" ", "-")
+
+
+def _unique_heading_slug(text: str, seen: dict[str, int]) -> str:
+    """Compute a deduplicated GitHub heading anchor slug for rendered HTML."""
+    slug = github_slug(text) or "section"
     count = seen.get(slug, 0)
     seen[slug] = count + 1
     return slug if count == 0 else f"{slug}-{count}"
@@ -493,6 +498,61 @@ class GitHubSanitizer(HTMLParser):
         return "".join(self._out)
 
 
+_DANGEROUS_TAG_SCAN_RE = re.compile(
+    r"""<!--.*?-->|<(/?)(script|style|iframe|svg|object|embed|form|noscript|template|textarea|button|select)\b(?:[^<>"']+|"[^"]*"|'[^']*')*(/?)>""",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _strip_unclosed_dangerous_tags(raw_html: str) -> str:
+    """Strip unclosed dangerous opening tags (e.g. unclosed <script>/<style>) so parser won't eat to EOF."""
+    drop_spans: list[tuple[int, int]] = []
+    stacks: dict[str, list[tuple[int, int]]] = {}
+    pos = 0
+    n = len(raw_html)
+    while pos < n:
+        m = _DANGEROUS_TAG_SCAN_RE.search(raw_html, pos)
+        if not m:
+            break
+        tag = m.group(2)
+        if tag is None:
+            pos = m.end()
+            continue
+        tag_l = tag.lower()
+        is_close = bool(m.group(1))
+        is_self_close = bool(m.group(3))
+        if not is_close and not is_self_close:
+            if tag_l in ("script", "style"):
+                close_m = re.search(rf"</{tag_l}\s*>", raw_html[m.end() :], re.IGNORECASE)
+                if close_m:
+                    pos = m.end() + close_m.end()
+                else:
+                    drop_spans.append((m.start(), m.end()))
+                    pos = m.end()
+                continue
+            stacks.setdefault(tag_l, []).append((m.start(), m.end()))
+        elif is_close:
+            stk = stacks.get(tag_l)
+            if stk:
+                stk.pop()
+        pos = m.end()
+
+    for rem_list in stacks.values():
+        drop_spans.extend(rem_list)
+
+    if not drop_spans:
+        return raw_html
+    drop_spans.sort()
+    out: list[str] = []
+    cursor = 0
+    for s, e in drop_spans:
+        if s >= cursor:
+            out.append(raw_html[cursor:s])
+            cursor = e
+    out.append(raw_html[cursor:])
+    return "".join(out)
+
+
 def sanitize_github_html(
     raw_html: str,
     *,
@@ -500,12 +560,13 @@ def sanitize_github_html(
     out_dir: Path | None = None,
     emulate_media: str | None = None,
 ) -> str:
+    safe_raw = _strip_unclosed_dangerous_tags(raw_html)
     parser = GitHubSanitizer(
         readme_dir=readme_dir,
         out_dir=out_dir,
         emulate_media=emulate_media,
     )
-    parser.feed(raw_html)
+    parser.feed(safe_raw)
     parser.close()
     return parser.get_html()
 
@@ -577,14 +638,152 @@ def _parse_table_alignments(sep_line: str) -> list[str]:
     return aligns
 
 
+_ENTITY_REF_RE = re.compile(
+    r"&([A-Za-z][A-Za-z0-9]{1,31}|#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6});"
+)
+_INLINE_HTML_TAG_RE = re.compile(
+    r"""(<!--.*?-->|</?[A-Za-z][A-Za-z0-9-]*(?:\s+(?:[^<>"']+|"[^"]*"|'[^']*')*)?/?>)""",
+    re.DOTALL,
+)
+
+
+def _is_valid_html_entity(token: str) -> bool:
+    inner = token[1:-1]
+    if inner.startswith("#"):
+        return True
+    return f"{inner};" in html.entities.html5
+
+
+def _escape_preserving_entities(text: str, *, quote: bool = False) -> str:
+    """Escape HTML metacharacters while preserving valid HTML entities without double-escaping."""
+    parts: list[str] = []
+    last = 0
+    for m in _ENTITY_REF_RE.finditer(text):
+        if m.start() > last:
+            parts.append(html.escape(text[last : m.start()], quote=quote))
+        tok = m.group(0)
+        parts.append(tok if _is_valid_html_entity(tok) else html.escape(tok, quote=quote))
+        last = m.end()
+    if last < len(text):
+        parts.append(html.escape(text[last:], quote=quote))
+    return "".join(parts)
+
+
+def _parse_md_dest(raw_dest: str) -> tuple[str, str | None]:
+    dest = raw_dest.strip()
+    m_angle = re.match(r'^<([^>]*)>(?:\s+(?:"([^"]*)"|\'([^\']*)\'))?$', dest)
+    if m_angle:
+        return m_angle.group(1), m_angle.group(2) or m_angle.group(3)
+    m_plain = re.match(r'^(\S+)(?:\s+(?:"([^"]*)"|\'([^\']*)\'))?$', dest)
+    if m_plain:
+        return m_plain.group(1), m_plain.group(2) or m_plain.group(3)
+    return dest, None
+
+
+def _scan_bracket_links(s: str, *, is_image: bool, repl_fn: Any) -> str:
+    """Scan ![alt](dest) or [label](dest) with balanced-parenthesis destination parsing."""
+    out: list[str] = []
+    i = 0
+    n = len(s)
+    while i < n:
+        if is_image:
+            if not s.startswith("![", i):
+                out.append(s[i])
+                i += 1
+                continue
+            label_start = i + 2
+        else:
+            if s[i] != "[" or (i > 0 and s[i - 1] == "!"):
+                out.append(s[i])
+                i += 1
+                continue
+            label_start = i + 1
+
+        b_depth = 1
+        j = label_start
+        while j < n and b_depth > 0:
+            if s[j] == "[":
+                b_depth += 1
+            elif s[j] == "]":
+                b_depth -= 1
+                if b_depth == 0:
+                    break
+            j += 1
+
+        if b_depth != 0 or j + 1 >= n or s[j + 1] != "(":
+            out.append(s[i])
+            i += 1
+            continue
+
+        label = s[label_start:j]
+        if not is_image and not label:
+            out.append(s[i])
+            i += 1
+            continue
+
+        pos = j + 1
+        p = pos
+        p_depth = 0
+        in_quote: str | None = None
+        while p < n:
+            ch = s[p]
+            if in_quote:
+                if ch == "\\" and p + 1 < n:
+                    p += 2
+                    continue
+                if ch == in_quote:
+                    in_quote = None
+                p += 1
+                continue
+            if ch in ('"', "'") and p > pos + 1 and s[p - 1].isspace():
+                in_quote = ch
+            elif ch == "(":
+                p_depth += 1
+            elif ch == ")":
+                p_depth -= 1
+                if p_depth == 0:
+                    break
+            p += 1
+
+        if p_depth != 0:
+            out.append(s[i])
+            i += 1
+            continue
+
+        raw_dest = s[pos + 1 : p]
+        out.append(repl_fn(label, raw_dest))
+        i = p + 1
+    return "".join(out)
+
+
+def _format_inline_prose(text: str) -> str:
+    """Escape prose preserving valid HTML entities, then apply GFM emphasis/strikethrough."""
+    s = _escape_preserving_entities(text, quote=False)
+    s = re.sub(r"~~(?=\S)(.+?)(?<=\S)~~", r"<del>\1</del>", s)
+    s = re.sub(r"\*\*\*(?=\S)(.+?)(?<=\S)\*\*\*", r"<strong><em>\1</em></strong>", s)
+    s = re.sub(r"\*\*(?=\S)(.+?)(?<=\S)\*\*", r"<strong>\1</strong>", s)
+    s = re.sub(r"(?<!\w)__(?=\S)(.+?)(?<=\S)__(?!\w)", r"<strong>\1</strong>", s)
+    s = re.sub(r"\*(?=\S)(.+?)(?<=\S)\*", r"<em>\1</em>", s)
+    s = re.sub(r"(?<!\w)_(?=\S)(.+?)(?<=\S)_(?!\w)", r"<em>\1</em>", s)
+    return s
+
+
 def render_inline_gfm(text: str) -> str:
     """Render GFM inline syntax while preserving raw HTML tags for the sanitizer pass."""
     tokens: list[str] = []
+    s = text.replace("\x00", "")
 
     def stash(html_piece: str) -> str:
         idx = len(tokens)
         tokens.append(html_piece)
         return f"\x00T{idx}\x00"
+
+    def unstash(val: str) -> str:
+        for _ in range(8):
+            if "\x00T" not in val:
+                break
+            val = re.sub(r"\x00T(\d+)\x00", lambda m: tokens[int(m.group(1))], val)
+        return val
 
     # 1. Inline code spans (handles single or multi-backtick spans)
     def repl_code(m: re.Match[str]) -> str:
@@ -593,86 +792,158 @@ def render_inline_gfm(text: str) -> str:
             code_inner = code_inner[1:-1]
         return stash(f"<code>{html.escape(code_inner)}</code>")
 
-    s = re.sub(r"(`+)(.+?)\1", repl_code, text)
+    s = re.sub(r"(`+)(?!`)(.+?)\1(?!`)", repl_code, s)
 
-    # 2. Protect raw inline HTML tags (including comments and disallowed tags so sanitizer handles them)
-    s = re.sub(
-        r"(<!--.*?-->|</?[A-Za-z][A-Za-z0-9-]*(?:\s+[^<>]*)?/?>)",
-        lambda m: stash(m.group(1)),
-        s,
-        flags=re.DOTALL,
-    )
+    # 2. Autolinks <https://...> then raw inline HTML tags/comments (respecting quoted '>' attributes)
+    def repl_autolink(m: re.Match[str]) -> str:
+        esc = _escape_preserving_entities(m.group(1), quote=True)
+        return stash(f'<a href="{esc}">{esc}</a>')
+
+    s = re.sub(r"<(https?://[^\s<>]+)>", repl_autolink, s)
+    s = _INLINE_HTML_TAG_RE.sub(lambda m: stash(m.group(1)), s)
 
     # 3. Backslash escapes for Markdown punctuation (including \$)
     s = re.sub(r"\\([\\`*_{}\[\]()#+\-.!|$~<>])", lambda m: stash(html.escape(m.group(1))), s)
 
-    # 4. Escape remaining raw < > & so bare angle brackets don't break HTML
-    s = html.escape(s, quote=False)
+    # 4. Images: ![alt](url "title") with balanced-paren URLs
+    def repl_img(alt: str, raw_dest: str) -> str:
+        src, title_txt = _parse_md_dest(raw_dest)
+        src_clean = _escape_preserving_entities(unstash(src), quote=True)
+        alt_clean = _escape_preserving_entities(unstash(alt), quote=True)
+        title_attr = f' title="{_escape_preserving_entities(unstash(title_txt), quote=True)}"' if title_txt else ""
+        return stash(f'<img src="{src_clean}" alt="{alt_clean}"{title_attr}>')
 
-    # 5. Images: ![alt](url "title")
-    def repl_img(m: re.Match[str]) -> str:
-        alt = m.group(1)
-        dest = m.group(2).strip()
-        title_attr = ""
-        tm = re.match(r'^(\S+)(?:\s+"([^"]*)")?$', dest)
-        if tm:
-            src = tm.group(1)
-            if tm.group(2):
-                title_attr = f' title="{html.escape(tm.group(2), quote=True)}"'
-        else:
-            src = dest
-        return stash(
-            f'<img src="{html.escape(src, quote=True)}" alt="{html.escape(alt, quote=True)}"{title_attr}>'
-        )
+    s = _scan_bracket_links(s, is_image=True, repl_fn=repl_img)
 
-    s = re.sub(r"!\[([^\]]*)\]\(([^)]+)\)", repl_img, s)
+    # 5. Links: [label](url "title") with balanced-paren URLs & recursive inline label formatting
+    def repl_link(label: str, raw_dest: str) -> str:
+        href, title_txt = _parse_md_dest(raw_dest)
+        href_clean = _escape_preserving_entities(unstash(href), quote=True)
+        title_attr = f' title="{_escape_preserving_entities(unstash(title_txt), quote=True)}"' if title_txt else ""
+        rendered_label = _format_inline_prose(label)
+        return stash(f'<a href="{href_clean}"{title_attr}>{rendered_label}</a>')
 
-    # 6. Links: [label](url "title")
-    def repl_link(m: re.Match[str]) -> str:
-        label = m.group(1)
-        dest = m.group(2).strip()
-        title_attr = ""
-        tm = re.match(r'^(\S+)(?:\s+"([^"]*)")?$', dest)
-        if tm:
-            href = tm.group(1)
-            if tm.group(2):
-                title_attr = f' title="{html.escape(tm.group(2), quote=True)}"'
-        else:
-            href = dest
-        return stash(f'<a href="{html.escape(href, quote=True)}"{title_attr}>{label}</a>')
+    s = _scan_bracket_links(s, is_image=False, repl_fn=repl_link)
 
-    s = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", repl_link, s)
+    # 6. Bare URLs outside stashed tokens (trim trailing punctuation & unmatched closing parens)
+    def repl_bare_url(m: re.Match[str]) -> str:
+        raw_url = m.group(1)
+        trailing = ""
+        while raw_url:
+            if raw_url[-1] in ".,;:!?":
+                trailing = raw_url[-1] + trailing
+                raw_url = raw_url[:-1]
+            elif raw_url[-1] == ")" and raw_url.count(")") > raw_url.count("("):
+                trailing = ")" + trailing
+                raw_url = raw_url[:-1]
+            else:
+                break
+        if not raw_url:
+            return m.group(0)
+        esc = _escape_preserving_entities(raw_url, quote=True)
+        return stash(f'<a href="{esc}">{esc}</a>') + trailing
 
-    # 7. Autolinks <https://...> (already escaped to &lt;https://...&gt;)
-    s = re.sub(
-        r"&lt;(https?://[^\s&]+)&gt;",
-        lambda m: stash(f'<a href="{m.group(1)}">{m.group(1)}</a>'),
-        s,
-    )
+    s = re.sub(r"(?<!['\"=])(https?://[^\s<>]+)", repl_bare_url, s)
 
-    # 8. Strikethrough ~~text~~
-    s = re.sub(r"~~(?=\S)(.+?)(?<=\S)~~", r"<del>\1</del>", s)
+    # 7. Remaining outer prose (entities preserved + emphasis/strikethrough)
+    s = _format_inline_prose(s)
 
-    # 9. Bold + Italic, Bold, Italic
-    s = re.sub(r"\*\*\*(?=\S)(.+?)(?<=\S)\*\*\*", r"<strong><em>\1</em></strong>", s)
-    s = re.sub(r"\*\*(?=\S)(.+?)(?<=\S)\*\*", r"<strong>\1</strong>", s)
-    s = re.sub(r"(?<!\w)__(?=\S)(.+?)(?<=\S)__(?!\w)", r"<strong>\1</strong>", s)
-    s = re.sub(r"\*(?=\S)(.+?)(?<=\S)\*", r"<em>\1</em>", s)
-    s = re.sub(r"(?<!\w)_(?=\S)(.+?)(?<=\S)_(?!\w)", r"<em>\1</em>", s)
+    # 8. Restore stashed tokens (handles nested code/img inside link labels)
+    return unstash(s)
 
-    # 10. Bare URLs outside stashed tokens
-    s = re.sub(
-        r"(?<!['\"=])(https?://[^\s<>()]+)",
-        lambda m: f'<a href="{m.group(1)}">{m.group(1)}</a>',
-        s,
-    )
 
-    # Restore stashed tokens (may be nested inside link labels)
-    for _ in range(4):
-        if "\x00T" not in s:
+def _match_list_item(line: str) -> tuple[int, bool, int | None, str] | None:
+    ulm = UL_ITEM_RE.match(line)
+    if ulm:
+        return (len(ulm.group(1).expandtabs(4)), False, None, ulm.group(2))
+    olm = OL_ITEM_RE.match(line)
+    if olm:
+        return (len(olm.group(1).expandtabs(4)), True, int(olm.group(2)), olm.group(3))
+    return None
+
+
+def _render_list_tree(
+    lines: list[str],
+    start_idx: int,
+    base_indent: int,
+    is_ordered: bool,
+    first_num: int | None,
+    sys_blocks: list[str],
+    stash_sys: Any,
+) -> tuple[str, int]:
+    """Parse nested multi-level unordered/ordered/task lists by leading indentation."""
+    n = len(lines)
+    i = start_idx
+    list_tag = "ol" if is_ordered else "ul"
+    start_attr = f' start="{first_num}"' if (is_ordered and first_num is not None and first_num != 1) else ""
+    items_html: list[str] = []
+
+    while i < n:
+        matched = _match_list_item(lines[i])
+        if matched is None:
             break
-        s = re.sub(r"\x00T(\d+)\x00", lambda m: tokens[int(m.group(1))], s)
-    return s
+        indent, item_ordered, _, text_part = matched
+        if indent < base_indent:
+            break
+        if indent == base_indent and item_ordered != is_ordered:
+            break
+        if indent > base_indent:
+            # Deeper orphan item without new parent: treat as child or stop safely
+            break
+
+        i += 1
+        cont = [text_part]
+        while i < n and lines[i].strip():
+            if _match_list_item(lines[i]) is not None:
+                break
+            if FENCE_OPEN_RE.match(lines[i]) or ATX_HEADING_RE.match(lines[i]) or HR_RE.match(lines[i]):
+                break
+            lead_len = len(lines[i]) - len(lines[i].lstrip(" \t"))
+            lead_cols = len(lines[i][:lead_len].expandtabs(4))
+            if lead_cols < max(2, base_indent + 1):
+                break
+            cont.append(lines[i].strip())
+            i += 1
+
+        joined = " ".join(cont)
+        child_parts: list[str] = []
+        while i < n:
+            peek = i
+            while peek < n and not lines[peek].strip():
+                peek += 1
+            if peek >= n:
+                break
+            next_item = _match_list_item(lines[peek])
+            if next_item is not None and next_item[0] > base_indent:
+                child_indent, child_ordered, child_num, _ = next_item
+                child_html, i = _render_list_tree(
+                    lines, peek, child_indent, child_ordered, child_num, sys_blocks, stash_sys
+                )
+                child_parts.append(child_html)
+                continue
+            break
+
+        tm = TASK_ITEM_RE.match(joined)
+        if tm and not is_ordered:
+            checked = tm.group(1).lower() == "x"
+            chk_attr = " checked" if checked else ""
+            task_body = render_inline_gfm(tm.group(2))
+            if child_parts:
+                task_body += "\n" + "\n".join(child_parts)
+            items_html.append(
+                stash_sys(
+                    '<li class="task-list-item">'
+                    f'<input type="checkbox" class="task-list-item-checkbox" disabled{chk_attr}> '
+                    f"{task_body}</li>"
+                )
+            )
+        else:
+            li_body = render_inline_gfm(joined)
+            if child_parts:
+                li_body += "\n" + "\n".join(child_parts)
+            items_html.append(f"<li>{li_body}</li>")
+
+    return f"<{list_tag}{start_attr}>\n" + "\n".join(items_html) + f"\n</{list_tag}>", i
 
 
 def _render_blocks(
@@ -733,7 +1004,7 @@ def _render_blocks(
         if hm:
             level = len(hm.group(1))
             content = (hm.group(2) or "").strip()
-            slug = github_slug(content, seen_slugs)
+            slug = _unique_heading_slug(content, seen_slugs)
             out.append(f'<h{level} id="{html.escape(slug, quote=True)}">{render_inline_gfm(content)}</h{level}>')
             i += 1
             continue
@@ -748,7 +1019,7 @@ def _render_blocks(
         if i + 1 < n and re.match(r"^ {0,3}(=+|-+)[ \t]*$", lines[i + 1]) and not line.lstrip().startswith((">", "-", "*", "+")):
             level = 1 if lines[i + 1].lstrip().startswith("=") else 2
             content = stripped
-            slug = github_slug(content, seen_slugs)
+            slug = _unique_heading_slug(content, seen_slugs)
             out.append(f'<h{level} id="{html.escape(slug, quote=True)}">{render_inline_gfm(content)}</h{level}>')
             i += 2
             continue
@@ -821,64 +1092,51 @@ def _render_blocks(
             )
             continue
 
-        # 8. Unordered / Task List or Ordered List
-        ulm = UL_ITEM_RE.match(line)
-        olm = OL_ITEM_RE.match(line) if not ulm else None
-        if ulm or olm:
-            is_ordered = olm is not None
-            list_tag = "ol" if is_ordered else "ul"
-            start_attr = ""
-            if is_ordered and olm and olm.group(2) != "1":
-                start_attr = f' start="{int(olm.group(2))}"'
-            items_html: list[str] = []
-            item_pat = OL_ITEM_RE if is_ordered else UL_ITEM_RE
-            while i < n:
-                m_item = item_pat.match(lines[i])
-                if not m_item:
-                    break
-                text_part = m_item.group(3 if is_ordered else 2)
-                i += 1
-                # Collect indented continuation lines
-                cont = [text_part]
-                while i < n and lines[i].strip() and not item_pat.match(lines[i]) and re.match(r"^[ \t]{2,}\S", lines[i]):
-                    if UL_ITEM_RE.match(lines[i]) or OL_ITEM_RE.match(lines[i]):
-                        break
-                    cont.append(lines[i].strip())
-                    i += 1
-                joined = " ".join(cont)
-                tm = TASK_ITEM_RE.match(joined)
-                if tm and not is_ordered:
-                    checked = tm.group(1).lower() == "x"
-                    chk_attr = " checked" if checked else ""
-                    items_html.append(
-                        stash_sys(
-                            '<li class="task-list-item">'
-                            f'<input type="checkbox" class="task-list-item-checkbox" disabled{chk_attr}> '
-                            f"{render_inline_gfm(tm.group(2))}</li>"
-                        )
-                    )
-                else:
-                    items_html.append(f"<li>{render_inline_gfm(joined)}</li>")
-            out.append(f"<{list_tag}{start_attr}>\n" + "\n".join(items_html) + f"\n</{list_tag}>")
+        # 8. Unordered / Task List or Ordered List (multi-level nested tree)
+        first_item = _match_list_item(line)
+        if first_item is not None:
+            base_indent, is_ordered, first_num, _ = first_item
+            list_html, i = _render_list_tree(lines, i, base_indent, is_ordered, first_num, sys_blocks, stash_sys)
+            out.append(list_html)
             continue
 
         # 9. Raw HTML blocks (respecting blank-line separation like CommonMark Type 6)
         if RAW_BLOCK_START_RE.match(line):
-            # Special case: multiline <style> / <script> / <svg> must be collected through its closing tag
+            # Special case: multiline <style> / <script> / <svg> / <iframe> must only consume to a real closing tag
             m_raw = re.match(r"^ {0,3}<(style|script|svg|iframe)\b", line, re.IGNORECASE)
             if m_raw:
                 raw_tag = m_raw.group(1).lower()
                 close_re = re.compile(rf"</{raw_tag}\s*>", re.IGNORECASE)
-                buf = [line]
-                i += 1
-                if not close_re.search(line):
-                    while i < n:
-                        buf.append(lines[i])
-                        if close_re.search(lines[i]):
-                            i += 1
-                            break
-                        i += 1
-                out.append("\n".join(buf))
+                if close_re.search(line) or re.search(r"/>\s*$", line):
+                    out.append(line)
+                    i += 1
+                    continue
+                # Look ahead (skipping fenced code blocks) to verify a closing tag exists before EOF
+                found_close = -1
+                j = i + 1
+                in_fence_pat: re.Pattern[str] | None = None
+                while j < n:
+                    if in_fence_pat is not None:
+                        if in_fence_pat.match(lines[j]):
+                            in_fence_pat = None
+                        j += 1
+                        continue
+                    f_open = FENCE_OPEN_RE.match(lines[j])
+                    if f_open:
+                        fence_s = f_open.group(1)
+                        in_fence_pat = re.compile(rf"^ {{0,3}}{re.escape(fence_s[0])}{{{len(fence_s)},}}[ \t]*$")
+                        j += 1
+                        continue
+                    if close_re.search(lines[j]):
+                        found_close = j
+                        break
+                    j += 1
+                if found_close != -1:
+                    out.append("\n".join(lines[i : found_close + 1]))
+                    i = found_close + 1
+                else:
+                    # Unclosed <script>/<style>/<svg>/<iframe>: strip ONLY this unclosed tag/line
+                    i += 1
                 continue
 
             html_lines = [line]
@@ -965,8 +1223,8 @@ def render_markdown_to_sanitized_html(
                 return head + clean_tail + "</li>"
         return block
 
-    # Restore nested placeholders (e.g., code blocks inside alerts)
-    for _ in range(4):
+    # Restore nested placeholders (e.g., code blocks inside alerts or nested task lists)
+    for _ in range(32):
         if "<!--RC-SYS:" not in sanitized:
             break
         sanitized = re.sub(r"<!--RC-SYS:(\d+)-->", restore_sys, sanitized)
@@ -1373,12 +1631,23 @@ def render_preview(
     viewport_height: int = 1600,
 ) -> dict[str, dict[str, Any]]:
     """Render standalone HTML (and optional PNG screenshots) for each requested theme."""
+    if not themes:
+        raise ValueError("--themes must specify at least one theme.")
+    for theme in themes:
+        if theme not in THEMES:
+            raise ValueError(f"Unknown theme: {theme!r}. Valid themes: {', '.join(THEMES)}")
     if not readme_path.is_file():
         raise FileNotFoundError(f"README file not found: {readme_path}")
 
     markdown_text = readme_path.read_text(encoding="utf-8", errors="replace")
     out_dir.mkdir(parents=True, exist_ok=True)
-    vh = max(600, min(3200, int(viewport_height)))
+    raw_vh = int(viewport_height)
+    vh = max(600, min(3200, raw_vh))
+    if vh != raw_vh:
+        print(
+            f"Warning: clamping --viewport-height {raw_vh} to {vh} (valid range: 600..3200).",
+            file=sys.stderr,
+        )
 
     browser = find_browser() if screenshot else None
     if screenshot and not browser:
@@ -1388,8 +1657,6 @@ def render_preview(
 
     results: dict[str, dict[str, Any]] = {}
     for theme in themes:
-        if theme not in THEMES:
-            raise ValueError(f"Unknown theme: {theme!r}. Valid themes: {', '.join(THEMES)}")
         t_cfg = THEMES[theme]
         body_html = render_markdown_to_sanitized_html(
             markdown_text,
@@ -1399,7 +1666,7 @@ def render_preview(
         )
         full_html = build_primer_html(body_html, theme, readme_name=readme_path.name)
         html_out = out_dir / f"preview-{theme}.html"
-        html_out.write_text(full_html, encoding="utf-8")
+        html_out.write_text(full_html, encoding="utf-8", newline="\n")
 
         entry: dict[str, Any] = {"html": html_out, "png": None}
         if screenshot and browser:
@@ -1450,19 +1717,28 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if sys.platform == "win32":
+        for stream in (sys.stdout, sys.stderr):
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8", errors="replace")
     parser = build_parser()
     args = parser.parse_args(argv)
     themes = [t.strip().lower() for t in args.themes.split(",") if t.strip()]
     if not themes:
-        parser.error("--themes must specify at least one theme")
+        print("Error: --themes must specify at least one theme.", file=sys.stderr)
+        return 2
 
-    results = render_preview(
-        readme_path=Path(args.readme_path),
-        out_dir=Path(args.out_dir),
-        themes=themes,
-        screenshot=args.screenshot,
-        viewport_height=args.viewport_height,
-    )
+    try:
+        results = render_preview(
+            readme_path=Path(args.readme_path),
+            out_dir=Path(args.out_dir),
+            themes=themes,
+            screenshot=args.screenshot,
+            viewport_height=args.viewport_height,
+        )
+    except (ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
     for theme, info in results.items():
         html_p: Path = info["html"]
         line = f"[{theme}] HTML: {html_p}"

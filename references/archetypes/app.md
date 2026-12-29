@@ -13,7 +13,7 @@ Visual product storefront. Show the live UI above the fold (`100%` of winners), 
 | **Activation** | Live demo + Docker 1-liner | **`52%` live demo** · **`52%` Docker quickstart** · `28%` app stores/Flathub |
 | **Restraint** | `0–1` table · `1–3` code blocks | `24%` GH Alerts · `24%` dark/light · `4%` Mermaid · `100%` SPDX license |
 
-- **Recommended Preset:** Primary `product-studio`; Fallback `craft-badge` (single-purpose desktop micro-apps). See `references/visual-presets.md`.
+- **Recommended Preset:** Primary `product-studio`; fallback `minimal-mono` (or `craft-badge` for compact desktop utilities). See `references/visual-presets.md`.
 
 ## Choose Your Structural Variant
 

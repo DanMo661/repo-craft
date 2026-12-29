@@ -47,7 +47,7 @@ Phase 3: 元数据与发布清单    ◀──  Phase 2: 生成视觉图 + 证�
 按开放 Agent Skills 标准安装（兼容 Claude Code、Codex、Cursor、Antigravity、OpenCode 与 DeepSeek Harness）：
 
 ```bash
-# 通用一行安装（仓库推上 GitHub 后可用）
+# 通用一行安装
 npx skills add DanMo661/repo-craft
 
 # 或直接 clone 到本地 skills 目录
@@ -68,8 +68,9 @@ git clone https://github.com/DanMo661/repo-craft.git ~/.agents/skills/repo-craft
 python -B scripts/audit_readme.py README.md --repo-root . --archetype ai-agent --check-social-preview assets/social-preview.png
 
 # 2. 生成明暗双主题不透明圆角卡片 SVG Banner（5 套预设）与 1280x640 社交预览图
-python -B scripts/gen_assets.py banner --title "my-tool" --tagline "Single-binary SQL log viewer." --preset terminal-hacker --out-dir assets
-python -B scripts/gen_assets.py social --title "my-tool" --tagline "Single-binary SQL log viewer." --repo "owner/my-tool" --preset terminal-hacker --out assets/social-preview.png
+#    （此处输出到已 gitignore 的 preview-out/；在你的目标仓库中可改用 --out-dir assets）
+python -B scripts/gen_assets.py banner --title "my-tool" --tagline "Single-binary SQL log viewer." --preset terminal-hacker --out-dir preview-out/assets
+python -B scripts/gen_assets.py social --title "my-tool" --tagline "Single-binary SQL log viewer." --repo "owner/my-tool" --preset terminal-hacker --out preview-out/assets/social-preview.png
 
 # 3. 按 GitHub HTML 过滤规则在本地预览 Light / Dark / 主题错配三套渲染图
 python -B scripts/preview_render.py README.md --themes light,dark,desync --screenshot
@@ -83,7 +84,7 @@ python -B scripts/preview_render.py README.md --themes light,dark,desync --scree
 
 | 指标 | 爆款仓库组（n = 132） | 低曝光对照组（n = 16） | 实测差距 |
 | :--- | ---: | ---: | ---: |
-| 外链拆分详细文档（`docs/` 或文档站） | **94.7%** | 43.8% | **+50.9pp** |
+| 外链外部文档站或 Wiki | **94.7%** | 43.8% | **+50.9pp** |
 | 在 README 内堆砌表格 | **37.9%**（中位 0 个） | 87.5%（中位 3 个） | **−49.6pp** |
 | 首屏（前 45 行）存在视觉证据 | **90.2%**（App 达 `100%`） | 62.5% | **+27.7pp** |
 | GitHub `About` 一句话简介长度 | **61 字符** | 135.5 字符 | **精炼 2.2 倍** |
@@ -142,7 +143,7 @@ repo-craft/
 │   ├── audit_readme.py              # 54 条确定性 README 与视觉审计脚本
 │   ├── gen_assets.py                # 明暗 SVG Banner、终端卡片与 1280x640 社交预览图
 │   └── preview_render.py            # GitHub 过滤同构 Primer v8+ 三主题预览与截图
-├── tests/                           # 29 组含反向用例的单元测试
+├── tests/                           # 55 组含反向用例的单元测试
 ├── research/                        # 148 仓原始 JSON 数据、采集脚本与 4 份深度报告
 ├── assets/                          # 本仓库自用 Banner、终端卡片与 social-preview.png
 ├── README.md                        # 英文主文档
@@ -150,7 +151,7 @@ repo-craft/
 └── LICENSE                          # MIT
 ```
 
-运行全套自测（`29` 项测试）：
+运行全套自测（`55` 项测试）：
 
 ```bash
 python -B -m unittest discover -s tests -v

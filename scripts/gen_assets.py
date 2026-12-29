@@ -188,8 +188,6 @@ def strip_ansi(text: str) -> str:
 def normalize_hex(color: str) -> str:
     """Validate and normalize #RGB or #RRGGBB hex strings."""
     c = color.strip()
-    if not c.startswith("#"):
-        c = "#" + c
     if not HEX_COLOR_RE.match(c):
         raise ValueError(f"Invalid hex color: {color!r} (expected #RRGGBB or #RGB)")
     if len(c) == 4:
@@ -227,7 +225,7 @@ def get_palette(preset: str, theme: str, accent: str | None = None) -> dict[str,
     if theme not in ("light", "dark"):
         raise ValueError(f"Unknown theme: {theme!r}. Choose 'light' or 'dark'")
     pal = dict(PRESETS[preset][theme])
-    if accent:
+    if accent is not None:
         norm = normalize_hex(accent)
         pal["accent"] = norm
         tint_alpha = 0.12 if theme == "light" else 0.20
@@ -273,12 +271,27 @@ def truncate_to_width(text: str, font_size: float, max_width: float, factor: flo
     budget = max_width - font_size * factor * 2.2
     used = 0.0
     for ch in text:
-        step = (1.75 if ord(ch) > 0x2E7F else 1.0) * font_size * factor
+        step = visual_units(ch) * font_size * factor
         if used + step > budget:
             break
         out.append(ch)
         used += step
     return "".join(out).rstrip() + "..."
+
+
+def _validate_non_empty_title(title: str) -> str:
+    if not title or not title.strip():
+        raise ValueError("--title must be non-empty.")
+    return title.strip()
+
+
+def _warn_extra_tags(tags: list[str] | None, limit: int = 3) -> None:
+    if not tags:
+        return
+    non_empty = [t for t in tags if t.strip()]
+    if len(non_empty) > limit:
+        extra = len(non_empty) - limit
+        print(f"Warning: ignoring {extra} extra --tag values (max {limit}).", file=sys.stderr)
 
 
 def pill_width(label: str, font_size: float = 13.0, pad_x: int = 28) -> int:
@@ -315,10 +328,8 @@ def _render_banner_minimal_mono(
 ) -> str:
     w, h = 1280, 180
     uid = f"rc-{theme}-mm"
-    title_size = fit_font_size(title, 44, max_width=760, min_size=28, factor=0.62)
-    safe_tag = truncate_to_width(tagline, 18, max_width=760) if tagline else ""
 
-    # Right-aligned crisp Swiss metadata tags
+    # Right-aligned crisp Swiss metadata tags placed first so title width respects pill boundary
     tag_elems: list[str] = []
     right_cursor = w - 48
     for tag in reversed(tags):
@@ -335,6 +346,12 @@ def _render_banner_minimal_mono(
             f"{xml_escape(tag)}</text>"
         )
         right_cursor = x - 10
+
+    title_x = 82
+    avail_w = max(160.0, right_cursor - title_x - 24)
+    title_size = fit_font_size(title, 44, max_width=avail_w, min_size=28, factor=0.62)
+    display_title = truncate_to_width(title, title_size, max_width=avail_w, factor=0.62)
+    safe_tag = truncate_to_width(tagline, 18, max_width=min(760.0, avail_w)) if tagline else ""
 
     title_y = 92 if safe_tag else 104
     tagline_svg = ""
@@ -365,7 +382,7 @@ def _render_banner_minimal_mono(
         f'  <line x1="82" y1="152" x2="{w - 48}" y2="152" stroke="{pal["border"]}" stroke-width="1"/>\n'
         f'  <line x1="82" y1="152" x2="180" y2="152" stroke="{pal["accent"]}" stroke-width="2"/>\n'
         f'  <text x="82" y="{title_y}" fill="{pal["fg_primary"]}" font-family="{FONT_SANS}" '
-        f'font-size="{title_size}" font-weight="700" letter-spacing="-1.1">{xml_escape(title)}</text>\n'
+        f'font-size="{title_size}" font-weight="700" letter-spacing="-1.1">{xml_escape(display_title)}</text>\n'
         f"{tagline_svg}"
         + ("\n".join(tag_elems) + "\n" if tag_elems else "")
         + "</svg>\n"
@@ -381,7 +398,9 @@ def _render_banner_product_studio(
 ) -> str:
     w, h = 1280, 300
     uid = f"rc-{theme}-ps"
-    title_size = fit_font_size(title, 52, max_width=860, min_size=30, factor=0.62)
+    avail_w = 860.0
+    title_size = fit_font_size(title, 52, max_width=avail_w, min_size=28, factor=0.62)
+    display_title = truncate_to_width(title, title_size, max_width=avail_w, factor=0.62)
     safe_tag = truncate_to_width(tagline, 20, max_width=880) if tagline else ""
 
     # Subtle metadata pills row
@@ -454,7 +473,7 @@ def _render_banner_product_studio(
         f"{corner_deco}"
         f"{emblem}"
         f'  <text x="216" y="{title_y}" fill="{pal["fg_primary"]}" font-family="{FONT_SANS}" '
-        f'font-size="{title_size}" font-weight="700" letter-spacing="-1.2">{xml_escape(title)}</text>\n'
+        f'font-size="{title_size}" font-weight="700" letter-spacing="-1.2">{xml_escape(display_title)}</text>\n'
         f"{tagline_svg}"
         + ("\n".join(pill_elems) + "\n" if pill_elems else "")
         + "</svg>\n"
@@ -470,7 +489,9 @@ def _render_banner_terminal_hacker(
 ) -> str:
     w, h = 1280, 260
     uid = f"rc-{theme}-th"
-    title_size = fit_font_size(title, 40, max_width=760, min_size=24, factor=0.64)
+    avail_w = 860.0
+    title_size = fit_font_size(title, 40, max_width=avail_w, min_size=24, factor=0.64)
+    display_title = truncate_to_width(title, title_size, max_width=avail_w, factor=0.64)
     safe_tag = truncate_to_width(tagline, 18, max_width=920, factor=0.62) if tagline else ""
 
     # Flags rendered in ANSI amber inside terminal chrome
@@ -501,7 +522,7 @@ def _render_banner_terminal_hacker(
         )
 
     # Cursor block right after title
-    cursor_x = min(w - 110, int(128 + estimate_text_px(title, title_size, factor=0.62) + 12))
+    cursor_x = min(w - 84, int(108 + estimate_text_px(display_title, title_size, factor=0.64) + 12))
 
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" '
@@ -532,12 +553,12 @@ def _render_banner_terminal_hacker(
         f'  <circle cx="72" cy="42" r="5" fill="#ffbd2e" fill-opacity="0.82"/>\n'
         f'  <circle cx="90" cy="42" r="5" fill="#27c93f" fill-opacity="0.82"/>\n'
         f'  <text x="{w / 2:.1f}" y="46" text-anchor="middle" fill="{pal["term_muted"]}" '
-        f'font-family="{FONT_MONO}" font-size="12.5">zsh — {xml_escape(title[:36])}</text>\n'
+        f'font-family="{FONT_MONO}" font-size="12.5">zsh — {xml_escape(truncate_to_width(title, 12.5, max_width=420))}</text>\n'
         # Command prompt motif
         f'  <text x="64" y="126" fill="{pal["term_green"]}" font-family="{FONT_MONO}" '
         f'font-size="{title_size}" font-weight="700">$</text>\n'
         f'  <text x="108" y="126" fill="{pal["term_fg"]}" font-family="{FONT_MONO}" '
-        f'font-size="{title_size}" font-weight="700" letter-spacing="-0.5">{xml_escape(title)}</text>\n'
+        f'font-size="{title_size}" font-weight="700" letter-spacing="-0.5">{xml_escape(display_title)}</text>\n'
         f'  <rect x="{cursor_x}" y="{126 - int(title_size * 0.78)}" width="14" height="{int(title_size * 0.88)}" '
         f'rx="2" fill="{pal["term_green"]}" fill-opacity="0.75"/>\n'
         f"{tagline_line}"
@@ -555,7 +576,9 @@ def _render_banner_editorial_docs(
 ) -> str:
     w, h = 1280, 260
     uid = f"rc-{theme}-ed"
-    title_size = fit_font_size(title, 48, max_width=820, min_size=28, factor=0.60)
+    avail_w = 820.0
+    title_size = fit_font_size(title, 48, max_width=avail_w, min_size=28, factor=0.60)
+    display_title = truncate_to_width(title, title_size, max_width=avail_w, factor=0.60)
     safe_tag = truncate_to_width(tagline, 19, max_width=820) if tagline else ""
 
     eyebrow = tags[0].upper() if tags else "DOCUMENTATION"
@@ -621,7 +644,7 @@ def _render_banner_editorial_docs(
         f'font-size="12.5" font-weight="700" letter-spacing="2.2">{xml_escape(eyebrow)}</text>\n'
         # Editorial serif headline
         f'  <text x="72" y="124" fill="{pal["fg_primary"]}" font-family="{FONT_SERIF}" '
-        f'font-size="{title_size}" font-weight="700" letter-spacing="-0.4">{xml_escape(title)}</text>\n'
+        f'font-size="{title_size}" font-weight="700" letter-spacing="-0.4">{xml_escape(display_title)}</text>\n'
         # Editorial hairline rule between display title and subtitle
         f'  <line x1="72" y1="146" x2="948" y2="146" stroke="{pal["border"]}" stroke-width="1"/>\n'
         f'  <line x1="72" y1="146" x2="156" y2="146" stroke="{pal["accent"]}" stroke-width="2"/>\n'
@@ -640,10 +663,8 @@ def _render_banner_craft_badge(
 ) -> str:
     w, h = 1200, 180
     uid = f"rc-{theme}-cb"
-    title_size = fit_font_size(title, 40, max_width=640, min_size=26, factor=0.62)
-    safe_tag = truncate_to_width(tagline, 17.5, max_width=660) if tagline else ""
 
-    # Balanced flat-square maker pills aligned right
+    # Balanced flat-square maker pills aligned right, computed first for title width budget
     pill_elems: list[str] = []
     right_cursor = w - 48
     for tag in reversed(tags):
@@ -660,6 +681,12 @@ def _render_banner_craft_badge(
             f"{xml_escape(tag)}</text>"
         )
         right_cursor = x - 10
+
+    title_x = 150
+    avail_w = max(160.0, right_cursor - title_x - 24)
+    title_size = fit_font_size(title, 40, max_width=avail_w, min_size=24, factor=0.62)
+    display_title = truncate_to_width(title, title_size, max_width=avail_w, factor=0.62)
+    safe_tag = truncate_to_width(tagline, 17.5, max_width=min(660.0, avail_w)) if tagline else ""
 
     title_y = 86 if safe_tag else 104
     tagline_svg = ""
@@ -697,7 +724,7 @@ def _render_banner_craft_badge(
         f'fill="{pal["canvas"]}" stroke="{pal["border"]}" stroke-width="1"/>\n'
         f"{emblem}"
         f'  <text x="150" y="{title_y}" fill="{pal["fg_primary"]}" font-family="{FONT_SANS}" '
-        f'font-size="{title_size}" font-weight="700" letter-spacing="-0.8">{xml_escape(title)}</text>\n'
+        f'font-size="{title_size}" font-weight="700" letter-spacing="-0.8">{xml_escape(display_title)}</text>\n'
         f"{tagline_svg}"
         + ("\n".join(pill_elems) + "\n" if pill_elems else "")
         + "</svg>\n"
@@ -712,6 +739,7 @@ def build_banner_svg(
     tags: list[str] | None = None,
     accent: str | None = None,
 ) -> str:
+    clean_title = _validate_non_empty_title(title)
     pal = get_palette(preset, theme, accent=accent)
     cleaned_tags = clean_tags(tags, limit=3)
     builders = {
@@ -721,25 +749,64 @@ def build_banner_svg(
         "editorial-docs": _render_banner_editorial_docs,
         "craft-badge": _render_banner_craft_badge,
     }
-    svg = builders[preset](title, tagline, cleaned_tags, pal, theme)
+    svg = builders[preset](clean_title, tagline, cleaned_tags, pal, theme)
     # Self-audit: guarantee valid XML
     ET.fromstring(svg)
     return svg
 
 
-def _safe_relative_posix(file_path: Path, raw_out_dir: str) -> str:
+def _detect_repo_root(start_dir: Path, max_levels: int = 6) -> Path | None:
+    cur = start_dir.resolve()
+    for _ in range(max_levels + 1):
+        if any((cur / marker).exists() for marker in (".git", "README.md", "SKILL.md")):
+            return cur
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    return None
+
+
+def _safe_relative_posix(
+    file_path: Path,
+    raw_out_dir: str,
+    repo_root: str | Path | None = None,
+) -> str:
     """Compute a repo-safe relative POSIX path without drive letters or '..' leaks."""
+    raw_posix = raw_out_dir.replace("\\", "/")
     p_raw = Path(raw_out_dir)
     if not p_raw.is_absolute():
-        return (p_raw / file_path.name).as_posix().lstrip("./")
+        base = raw_posix.rstrip("/")
+        while base.startswith("./"):
+            base = base[2:]
+        if not base or base == ".":
+            return file_path.name
+        return f"{base}/{file_path.name}"
+
+    resolved_file = file_path.resolve()
+    if repo_root is not None:
+        try:
+            return resolved_file.relative_to(Path(repo_root).resolve()).as_posix()
+        except ValueError:
+            pass
+
     try:
-        rel = file_path.resolve().relative_to(Path.cwd().resolve())
-        return rel.as_posix()
+        return resolved_file.relative_to(Path.cwd().resolve()).as_posix()
     except ValueError:
-        return file_path.name
+        pass
+
+    detected_root = _detect_repo_root(resolved_file.parent, max_levels=6)
+    if detected_root is not None:
+        try:
+            return resolved_file.relative_to(detected_root).as_posix()
+        except ValueError:
+            pass
+
+    return file_path.name
 
 
 def cmd_banner(args: argparse.Namespace) -> int:
+    title = _validate_non_empty_title(args.title)
+    _warn_extra_tags(args.tag)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     prefix = args.prefix.strip() or "banner"
@@ -747,7 +814,7 @@ def cmd_banner(args: argparse.Namespace) -> int:
     dark_path = out_dir / f"{prefix}-dark.svg"
 
     light_svg = build_banner_svg(
-        title=args.title,
+        title=title,
         tagline=args.tagline,
         preset=args.preset,
         theme="light",
@@ -755,7 +822,7 @@ def cmd_banner(args: argparse.Namespace) -> int:
         accent=args.accent,
     )
     dark_svg = build_banner_svg(
-        title=args.title,
+        title=title,
         tagline=args.tagline,
         preset=args.preset,
         theme="dark",
@@ -763,12 +830,12 @@ def cmd_banner(args: argparse.Namespace) -> int:
         accent=args.accent,
     )
 
-    light_path.write_text(light_svg, encoding="utf-8")
-    dark_path.write_text(dark_svg, encoding="utf-8")
+    light_path.write_text(light_svg, encoding="utf-8", newline="\n")
+    dark_path.write_text(dark_svg, encoding="utf-8", newline="\n")
 
-    rel_dark = _safe_relative_posix(dark_path, args.out_dir)
-    rel_light = _safe_relative_posix(light_path, args.out_dir)
-    alt = f"{args.title} — {args.tagline}" if args.tagline else f"{args.title} banner"
+    rel_dark = _safe_relative_posix(dark_path, args.out_dir, repo_root=args.repo_root)
+    rel_light = _safe_relative_posix(light_path, args.out_dir, repo_root=args.repo_root)
+    alt = f"{title} — {args.tagline}" if args.tagline else f"{title} banner"
 
     print(
         f"Generated {args.preset} banner pair:\n"
@@ -848,47 +915,17 @@ def _read_text_auto_encoding(path: Path) -> str:
     return text.replace("\x00", "")
 
 
-def build_terminal_svg(
-    title: str,
-    cmd: str,
-    output: str,
-    width: int = 880,
+def _assemble_terminal_svg(
+    w: int,
+    safe_title: str,
+    clean_cmd: str,
+    rows: list[tuple[str, str, str]],
 ) -> str:
-    w = max(480, min(1400, int(width)))
     uid = "rc-term"
     pad_x = 24
     titlebar_h = 38
     line_h = 22
     font_size = 13.5
-    max_cols = max(32, int((w - pad_x * 2) / 8.2))
-
-    # Build rendered lines as tuples of (kind, text, color)
-    rows: list[tuple[str, str, str]] = []
-    clean_cmd = strip_ansi(cmd).strip()
-    if clean_cmd:
-        cmd_chunks = _wrap_mono_line(clean_cmd, max_cols - 2)
-        for idx, chunk in enumerate(cmd_chunks):
-            rows.append(("cmd" if idx == 0 else "cmd_cont", chunk, "#f0f6fc"))
-
-    clean_out = strip_ansi(output)
-    if clean_out:
-        out_lines = clean_out.splitlines()
-        # Cap total output lines to keep SVG crisp and well under 15 KB
-        max_out_lines = 40
-        truncated = False
-        if len(out_lines) > max_out_lines:
-            out_lines = out_lines[:max_out_lines]
-            truncated = True
-        for raw_line in out_lines:
-            color = _classify_terminal_color(raw_line)
-            for wrapped in _wrap_mono_line(raw_line, max_cols):
-                rows.append(("out", wrapped, color))
-        if truncated:
-            rows.append(("out", "... (output truncated)", "#7d8590"))
-
-    if not rows:
-        rows.append(("cmd", "", "#f0f6fc"))
-
     h = titlebar_h + 24 + len(rows) * line_h + 18
 
     lines_svg: list[str] = []
@@ -913,10 +950,8 @@ def build_terminal_svg(
                 )
         y += line_h
 
-    safe_title = title.strip() or "terminal"
     desc_text = f"Terminal session running {clean_cmd}" if clean_cmd else f"Terminal output: {safe_title}"
-
-    svg = (
+    return (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" '
         f'role="img" aria-labelledby="{uid}-title {uid}-desc">\n'
         f'  <title id="{uid}-title">{xml_escape(safe_title)}</title>\n'
@@ -941,14 +976,78 @@ def build_terminal_svg(
         + "\n".join(lines_svg)
         + "\n</svg>\n"
     )
+
+
+def build_terminal_svg(
+    title: str,
+    cmd: str,
+    output: str,
+    width: int = 880,
+) -> str:
+    w = max(480, min(1400, int(width)))
+    pad_x = 24
+    max_cols = max(32, int((w - pad_x * 2) / 8.2))
+    max_rendered_rows = 28
+    max_bytes = 15_000
+    trunc_row = ("out", "... (output truncated)", "#7d8590")
+
+    cmd_rows: list[tuple[str, str, str]] = []
+    clean_cmd = strip_ansi(cmd).strip()
+    if clean_cmd:
+        cmd_chunks = _wrap_mono_line(clean_cmd, max_cols - 2)
+        for idx, chunk in enumerate(cmd_chunks):
+            cmd_rows.append(("cmd" if idx == 0 else "cmd_cont", chunk, "#f0f6fc"))
+
+    out_rows: list[tuple[str, str, str]] = []
+    clean_out = strip_ansi(output)
+    truncated = False
+    if clean_out:
+        out_budget = max(1, max_rendered_rows - len(cmd_rows))
+        for raw_line in clean_out.splitlines():
+            color = _classify_terminal_color(raw_line)
+            for wrapped in _wrap_mono_line(raw_line, max_cols):
+                if len(out_rows) >= out_budget:
+                    truncated = True
+                    break
+                out_rows.append(("out", wrapped, color))
+            if truncated:
+                break
+        if truncated:
+            keep = max(0, out_budget - 1)
+            out_rows = out_rows[:keep] + [trunc_row]
+
+    rows = cmd_rows + out_rows
+    if not rows:
+        rows = [("cmd", "", "#f0f6fc")]
+
+    safe_title = title.strip() or "terminal"
+    svg = _assemble_terminal_svg(w, safe_title, clean_cmd, rows)
+
+    while len(svg.encode("utf-8")) > max_bytes and len(out_rows) > 1:
+        if out_rows[-1] == trunc_row:
+            out_rows.pop(-2)
+        else:
+            out_rows.pop()
+            out_rows[-1:] = [trunc_row]
+        svg = _assemble_terminal_svg(w, safe_title, clean_cmd, cmd_rows + out_rows)
+
+    while len(svg.encode("utf-8")) > max_bytes and len(cmd_rows) > 1:
+        cmd_rows.pop()
+        svg = _assemble_terminal_svg(w, safe_title, clean_cmd, cmd_rows + ([trunc_row] if clean_out else []))
+
     ET.fromstring(svg)
     return svg
 
 
 def cmd_terminal(args: argparse.Namespace) -> int:
     output_text = args.output or ""
-    if args.output_file:
-        output_text = _read_text_auto_encoding(Path(args.output_file))
+    if args.output_file is not None:
+        if not args.output_file.strip():
+            raise ValueError("--output-file must be a valid file path.")
+        out_file = Path(args.output_file)
+        if not out_file.is_file():
+            raise FileNotFoundError(f"Output file not found: {out_file}")
+        output_text = _read_text_auto_encoding(out_file)
 
     svg = build_terminal_svg(
         title=args.title,
@@ -958,7 +1057,7 @@ def cmd_terminal(args: argparse.Namespace) -> int:
     )
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(svg, encoding="utf-8")
+    out_path.write_text(svg, encoding="utf-8", newline="\n")
     print(f"Generated terminal card: {out_path} ({len(svg.encode('utf-8'))} bytes)")
     return 0
 
@@ -1017,28 +1116,75 @@ def find_browser() -> str | None:
 
 
 def _wrap_tagline_lines(tagline: str, font_size: float, max_width: float, max_lines: int = 2) -> list[str]:
-    """Wrap subtitle into at most max_lines lines cleanly for social preview."""
-    words = tagline.strip().split()
-    if not words:
+    """Wrap subtitle into at most max_lines lines cleanly for social preview (supports CJK)."""
+    clean = " ".join(tagline.strip().split())
+    if not clean:
         return []
+    if max_lines <= 1 or estimate_text_px(clean, font_size, factor=0.58) <= max_width:
+        return [truncate_to_width(clean, font_size, max_width, factor=0.58)]
+
+    pieces: list[tuple[str, bool]] = []
+    for word_idx, word in enumerate(clean.split(" ")):
+        need_space = word_idx > 0
+        if any(ord(c) > 0x2E7F for c in word):
+            buf: list[str] = []
+            first_sub = True
+            for ch in word:
+                if ord(ch) > 0x2E7F:
+                    if buf:
+                        pieces.append(("".join(buf), need_space and first_sub))
+                        buf = []
+                        first_sub = False
+                    pieces.append((ch, need_space and first_sub))
+                    first_sub = False
+                else:
+                    buf.append(ch)
+            if buf:
+                pieces.append(("".join(buf), need_space and first_sub))
+        else:
+            pieces.append((word, need_space))
+
     lines: list[str] = []
-    current = words[0]
-    for word in words[1:]:
-        trial = f"{current} {word}"
+    current = ""
+    idx = 0
+    while idx < len(pieces):
+        piece, has_space = pieces[idx]
+        sep = " " if (current and has_space) else ""
+        trial = current + sep + piece
         if estimate_text_px(trial, font_size, factor=0.58) <= max_width:
             current = trial
-        else:
+            idx += 1
+            continue
+
+        if len(lines) == max_lines - 1:
+            remainder = current
+            for rem_piece, rem_space in pieces[idx:]:
+                r_sep = " " if (remainder and rem_space) else ""
+                remainder += r_sep + rem_piece
+            lines.append(truncate_to_width(remainder, font_size, max_width, factor=0.58))
+            return lines
+
+        if current:
             lines.append(current)
-            current = word
-            if len(lines) == max_lines - 1:
-                break
-    # Append remaining words into last line and truncate if needed
-    consumed = sum(len(l.split()) for l in lines)
-    leftover = " ".join(words[consumed:]) if lines else current
-    if lines:
-        lines.append(truncate_to_width(leftover, font_size, max_width, factor=0.58))
-    else:
-        lines.append(truncate_to_width(current, font_size, max_width, factor=0.58))
+            current = ""
+        else:
+            taken = ""
+            pos = 0
+            while pos < len(piece):
+                cand = taken + piece[pos]
+                if taken and estimate_text_px(cand, font_size, factor=0.58) > max_width:
+                    break
+                taken = cand
+                pos += 1
+            lines.append(taken or piece[:1])
+            leftover = piece[pos:] if pos > 0 else piece[1:]
+            if leftover:
+                pieces[idx] = (leftover, False)
+            else:
+                idx += 1
+
+    if current:
+        lines.append(current)
     return lines[:max_lines]
 
 
@@ -1052,6 +1198,7 @@ def build_social_svg(
     repo: str | None = None,
 ) -> str:
     """Build a 1280x640 opaque SVG respecting 100px L/R, 80px T/B safe zones and 280x60 BL clearance."""
+    title = _validate_non_empty_title(title)
     w, h = 1280, 640
     pal = get_palette(preset, theme, accent=accent)
     cleaned_tags = clean_tags(tags, limit=3)
@@ -1413,11 +1560,28 @@ def _save_opaque_png_1280x640(raw_png: Path, out_png: Path) -> bool:
     return True
 
 
-def _load_pil_font(size: int, bold: bool = False, mono: bool = False, serif: bool = False) -> Any:
+def _has_cjk(text: str) -> bool:
+    return any(ord(c) > 0x2E7F for c in text)
+
+
+def _load_pil_font(
+    size: int,
+    bold: bool = False,
+    mono: bool = False,
+    serif: bool = False,
+    need_cjk: bool = False,
+) -> Any:
     """Load an OS system TTF font for Pillow fallback rendering."""
     candidates: list[str] = []
     if sys.platform == "win32":
         fonts_dir = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
+        if need_cjk:
+            cjk_names = (
+                ["msyhbd.ttc", "msyh.ttc", "simhei.ttf", "simsun.ttc"]
+                if bold
+                else ["msyh.ttc", "msyhbd.ttc", "simhei.ttf", "simsun.ttc"]
+            )
+            candidates.extend(str(fonts_dir / n) for n in cjk_names)
         if mono:
             names = ["consolab.ttf" if bold else "consola.ttf", "lucon.ttf"]
         elif serif:
@@ -1426,6 +1590,14 @@ def _load_pil_font(size: int, bold: bool = False, mono: bool = False, serif: boo
             names = ["segoeuib.ttf" if bold else "segoeui.ttf", "arialbd.ttf" if bold else "arial.ttf"]
         candidates.extend(str(fonts_dir / n) for n in names)
     elif sys.platform == "darwin":
+        if need_cjk:
+            candidates.extend(
+                [
+                    "/System/Library/Fonts/PingFang.ttc",
+                    "/System/Library/Fonts/Hiragino Sans GB.ttc",
+                    "/System/Library/Fonts/STHeiti Medium.ttc",
+                ]
+            )
         if mono:
             candidates.extend(["/System/Library/Fonts/Menlo.ttc", "/Library/Fonts/Courier New.ttf"])
         elif serif:
@@ -1433,6 +1605,17 @@ def _load_pil_font(size: int, bold: bool = False, mono: bool = False, serif: boo
         else:
             candidates.extend(["/System/Library/Fonts/Helvetica.ttc", "/System/Library/Fonts/SFNS.ttf"])
     else:
+        if need_cjk:
+            candidates.extend(
+                [
+                    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+                    "/usr/share/fonts/opentype/noto/NotoSansSC-Regular.otf",
+                    "/usr/share/fonts/truetype/noto/NotoSansSC-Regular.otf",
+                    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+                    "/usr/share/fonts/wqy-zenhei/wqy-zenhei.ttc",
+                ]
+            )
         if mono:
             candidates.extend(["/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"])
         elif serif:
@@ -1493,15 +1676,19 @@ def _render_social_pillow_fallback(
 
     mono_mode = preset == "terminal-hacker"
     serif_mode = preset == "editorial-docs"
-    title_font = _load_pil_font(58, bold=True, mono=mono_mode, serif=serif_mode)
-    sub_font = _load_pil_font(26, bold=False, mono=mono_mode)
-    meta_font = _load_pil_font(19, bold=False, mono=True)
+    any_cjk = _has_cjk(title + tagline + (repo or "") + "".join(tags))
+    raw_display_title = f"$ {title}" if mono_mode else title
+    title_size = fit_font_size(raw_display_title, 58, max_width=960, min_size=36, factor=0.62)
+    display_title = truncate_to_width(raw_display_title, title_size, max_width=960, factor=0.62)
+
+    title_font = _load_pil_font(title_size, bold=True, mono=mono_mode, serif=serif_mode, need_cjk=any_cjk)
+    sub_font = _load_pil_font(26, bold=False, mono=mono_mode, need_cjk=any_cjk)
+    meta_font = _load_pil_font(19, bold=False, mono=True, need_cjk=any_cjk)
 
     if repo:
-        draw.text((132, 108), repo[:48], fill=muted_rgb, font=meta_font)
+        draw.text((132, 108), truncate_to_width(repo, 19, max_width=960), fill=muted_rgb, font=meta_font)
 
-    display_title = f"$ {title}" if mono_mode else title
-    draw.text((142, 232), display_title[:36], fill=fg_rgb, font=title_font)
+    draw.text((142, 232), display_title, fill=fg_rgb, font=title_font)
 
     if tagline:
         sub_lines = _wrap_tagline_lines(tagline, 26, max_width=920, max_lines=2)
@@ -1535,6 +1722,7 @@ def render_social_png(
     repo: str | None = None,
 ) -> str:
     """Render exact 1280x640 opaque PNG via headless browser (preferred) or Pillow fallback."""
+    title = _validate_non_empty_title(title)
     cleaned_tags = clean_tags(tags, limit=3)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     browser = find_browser()
@@ -1586,10 +1774,12 @@ def render_social_png(
 
 
 def cmd_social(args: argparse.Namespace) -> int:
+    title = _validate_non_empty_title(args.title)
+    _warn_extra_tags(args.tag)
     out_path = Path(args.out)
     engine = render_social_png(
         out_path=out_path,
-        title=args.title,
+        title=title,
         tagline=args.tagline,
         preset=args.preset,
         theme=args.theme,
@@ -1643,6 +1833,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_banner.add_argument("--tag", action="append", default=[], help="Optional metadata pill (repeatable, max 3).")
     p_banner.add_argument("--accent", default=None, help="Optional hex accent override (e.g. #2563eb).")
     p_banner.add_argument("--out-dir", default=".", help="Output directory for SVG pair.")
+    p_banner.add_argument("--repo-root", default=None, help="Optional repo root for relative srcset paths when --out-dir is outside CWD.")
     p_banner.add_argument("--prefix", default="banner", help="Filename prefix (default: banner).")
     p_banner.set_defaults(func=cmd_banner)
 
@@ -1672,9 +1863,17 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if sys.platform == "win32":
+        for stream in (sys.stdout, sys.stderr):
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8", errors="replace")
     parser = build_parser()
     args = parser.parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except (ValueError, FileNotFoundError, FileExistsError, RuntimeError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

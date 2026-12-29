@@ -1,6 +1,6 @@
 # GitHub Metadata, Bilingual Sync & 2-Minute Launch Kit
 
-Discovery happens **before** anyone opens `README.md` — in GitHub Search, Topic feeds, Google snippets, and X/Discord link unfurls. Under-discovered `contrast-low` repos trail breakouts by **`-30.7pp`** on homepage URL, **`-27.0pp`** on topics, **`-12.5pp`** on SPDX license, and write **`1.8×` longer** bloated descriptions (`135.5c` vs. `75c` median).
+Discovery happens **before** anyone opens `README.md` — in GitHub Search, Topic feeds, Google snippets, and X/Discord link unfurls. Across the full `n = 148` dataset, under-discovered `contrast-low` repos trail breakouts (`n = 132`: `81.1%` homepage, `87.1%` topics, `97.7%` license, `61` chars median desc) by **`-31.1pp`** on homepage URL, **`-24.6pp`** on topics, **`-10.2pp`** on license presence, and write **`2.2×` longer** descriptions (`135.5c` vs. `61c` median).
 
 ## 1. GitHub `About` Description Formula
 
@@ -49,7 +49,7 @@ Discovery happens **before** anyone opens `README.md` — in GitHub Search, Topi
 | Global tool targeting both HN/GitHub and V2EX/Juejin/HelloGitHub | **`README.md` (EN) + `README.zh-CN.md` (ZH)** | Maximizes both global and domestic reach cleanly. |
 | China-only ecosystem tool (WeChat, Xuexitong, domestic APIs) | **`README.md` (ZH)** + optional concise `README.en.md` | Serves actual users first without forced awkward English. |
 
-- **Naming & Root Placement:** Default to BCP 47 **`README.zh-CN.md`** for new repos (`zh-CN` vs. `zh-TW`). **Preserve existing `README_ZH.md`** if inbound links already exist. Always keep both files in the **repo root** so relative asset paths (`./docs/assets/...`) resolve identically.
+- **Naming & Root Placement:** Default to BCP 47 **`README.zh-CN.md`** for new repos (`zh-CN` vs. `zh-TW`). **Preserve existing `README_ZH.md`** if inbound links already exist. Always keep both files in the **repo root** so relative asset paths (`./assets/...` or `./docs/assets/...`) resolve identically.
 - **Flag-Free Switcher:** Place below H1/logo with native script names (**never** 🇺🇸/🇨🇳 flags); bold plain text for current file (no self-link):
   ```html
   <!-- README.md -->
@@ -75,7 +75,7 @@ Emit verbatim at Phase 3 delivery (never execute `gh repo edit` silently without
    - Uncheck empty sidebar sections (*Wikis*, *Projects*, *Packages*, *Deployments*).
 2. **Upload Social Preview (20s)** — *(No GitHub REST/GraphQL API exists; manual upload required)*:
    - Open `https://github.com/<owner>/<repo>/settings` → **General** → **Social preview** → **Edit** → **Upload an image...**
-   - Upload `docs/assets/social-preview.png` (`1280×640`, opaque PNG, `< 1 MB`). Test X/Twitter cache refresh with `?v=2`.
+   - Upload `assets/social-preview.png` (or `docs/assets/social-preview.png` matching repo convention; `1280×640`, opaque PNG, `< 1 MB`). Test X/Twitter cache refresh with `?v=2`.
 3. **Dual-Theme Live Render Check (30s)** — Push and inspect `README.md` on `github.com` in **Light** and **Dark Default**:
    - Confirm `<picture>` assets swap cleanly with legible contrast, media loads fast, and zero relative links 404.
 4. **Publish Initial Release (20s)** — Tag `v0.1.0` (or `v1.0.0`) with concise changelog notes so the sidebar displays a real release.

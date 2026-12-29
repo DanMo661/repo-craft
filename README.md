@@ -47,7 +47,7 @@ Phase 3: Metadata & Launch   ◀──  Phase 2: Assets + Copy + 54-Rule Audit +
 Install as an Agent Skill (works with Claude Code, Codex, Cursor, Antigravity, OpenCode, and DeepSeek Harness):
 
 ```bash
-# Generic Agent Skills installer (after publishing to GitHub)
+# Generic Agent Skills installer
 npx skills add DanMo661/repo-craft
 
 # Or clone directly into your agent's skills directory
@@ -68,8 +68,9 @@ Or run the bundled Python 3.10+ scripts directly (zero hidden network calls; opt
 python -B scripts/audit_readme.py README.md --repo-root . --archetype ai-agent --check-social-preview assets/social-preview.png
 
 # 2. Generate Light/Dark opaque-card SVG banners (5 presets) and a 1280x640 Social Preview PNG
-python -B scripts/gen_assets.py banner --title "my-tool" --tagline "Single-binary SQL log viewer." --preset terminal-hacker --out-dir assets
-python -B scripts/gen_assets.py social --title "my-tool" --tagline "Single-binary SQL log viewer." --repo "owner/my-tool" --preset terminal-hacker --out assets/social-preview.png
+#    (Writes to gitignored preview-out/ here; pass --out-dir assets inside your own target repo)
+python -B scripts/gen_assets.py banner --title "my-tool" --tagline "Single-binary SQL log viewer." --preset terminal-hacker --out-dir preview-out/assets
+python -B scripts/gen_assets.py social --title "my-tool" --tagline "Single-binary SQL log viewer." --repo "owner/my-tool" --preset terminal-hacker --out preview-out/assets/social-preview.png
 
 # 3. Preview with GitHub HTML sanitizer parity across Light, Dark, and OS/UI Desync themes
 python -B scripts/preview_render.py README.md --themes light,dark,desync --screenshot
@@ -83,7 +84,7 @@ Instead of recycling generic README templates, `repo-craft` routes structure and
 
 | Metric | Breakout All (n = 132) | Under-Discovered (n = 16) | Observed Delta |
 | :--- | ---: | ---: | ---: |
-| Links out to external docs (`docs/` or site) | **94.7%** | 43.8% | **+50.9pp** |
+| Links out to external docs site or wiki | **94.7%** | 43.8% | **+50.9pp** |
 | Inline tables inside README | **37.9%** (med 0) | 87.5% (med 3) | **−49.6pp** |
 | Above-the-fold visual proof (top 45 lines) | **90.2%** (`100%` app) | 62.5% | **+27.7pp** |
 | GitHub `About` description length | **61 chars** | 135.5 chars | **2.2× tighter** |
@@ -142,7 +143,7 @@ repo-craft/
 │   ├── audit_readme.py              # 54-rule deterministic README & storefront auditor
 │   ├── gen_assets.py                # Banner SVG pair, terminal SVG card, 1280x640 PNG OG
 │   └── preview_render.py            # Sanitized Primer v8+ Light/Dark/Desync renderer
-├── tests/                           # 29 reverse-tested unittest cases
+├── tests/                           # 55 reverse-tested unittest cases
 ├── research/                        # Raw 148-repo JSON dataset, miners, 4 deep reports
 ├── assets/                          # Dogfooded banners, terminal card, social-preview.png
 ├── README.md                        # English documentation
@@ -150,7 +151,7 @@ repo-craft/
 └── LICENSE                          # MIT
 ```
 
-Run the full self-test suite (`29` tests):
+Run the full self-test suite (`55` tests):
 
 ```bash
 python -B -m unittest discover -s tests -v

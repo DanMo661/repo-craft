@@ -19,6 +19,13 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 GEN_ASSETS = SCRIPTS_DIR / "gen_assets.py"
 PREVIEW_RENDER = SCRIPTS_DIR / "preview_render.py"
 
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import audit_readme  # noqa: E402
+import gen_assets  # noqa: E402
+import preview_render  # noqa: E402
+
 SVG_NS = "{http://www.w3.org/2000/svg}"
 EXPECTED_BANNER_DIMS = {
     "minimal-mono": (1280, 180),
@@ -30,15 +37,24 @@ EXPECTED_BANNER_DIMS = {
 HEX_RE = re.compile(r"#[0-9a-fA-F]{6}\b")
 
 
-def run_py(script: Path, args: list[str], env_extra: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+def run_py(
+    script: Path,
+    args: list[str],
+    env_extra: dict[str, str] | None = None,
+    cwd: Path | None = None,
+) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
     if env_extra:
         env.update(env_extra)
     return subprocess.run(
         [sys.executable, "-B", str(script), *args],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
+        cwd=str(cwd) if cwd else None,
         env=env,
         timeout=90,
         check=False,
@@ -89,27 +105,26 @@ def assert_strict_svg_compliance(tc: unittest.TestCase, svg_path: Path, max_byte
     return root
 
 
-def assert_opaque_1280x640_png(tc: unittest.TestCase, png_path: Path) -> Image.Image:
+def assert_opaque_1280x640_png(tc: unittest.TestCase, png_path: Path) -> None:
     tc.assertTrue(png_path.is_file(), f"Missing PNG: {png_path}")
     size_bytes = png_path.stat().st_size
     tc.assertGreater(size_bytes, 1024, f"PNG unexpectedly tiny: {size_bytes} bytes")
     tc.assertLess(size_bytes, 1_048_576, f"PNG exceeds 1 MB GitHub limit: {size_bytes} bytes")
 
-    img = Image.open(png_path)
-    tc.assertEqual(img.size, (1280, 640), f"Expected 1280x640, got {img.size}")
-    if img.mode == "RGB":
-        pass
-    elif "A" in img.getbands():
-        alpha = img.getchannel("A")
-        min_a, _ = alpha.getextrema()
-        tc.assertEqual(min_a, 255, f"Social preview PNG must be 100% opaque, min alpha={min_a}")
-    else:
-        rgb = img.convert("RGB")
-        tc.assertEqual(rgb.size, (1280, 640))
-    # Verify non-blank image (more than 1 unique color)
-    extrema = img.convert("RGB").getextrema()
-    tc.assertTrue(any(lo != hi for lo, hi in extrema), "Social preview PNG appears completely blank")
-    return img
+    with Image.open(png_path) as img:
+        tc.assertEqual(img.size, (1280, 640), f"Expected 1280x640, got {img.size}")
+        if img.mode == "RGB":
+            pass
+        elif "A" in img.getbands():
+            alpha = img.getchannel("A")
+            min_a, _ = alpha.getextrema()
+            tc.assertEqual(min_a, 255, f"Social preview PNG must be 100% opaque, min alpha={min_a}")
+        else:
+            rgb = img.convert("RGB")
+            tc.assertEqual(rgb.size, (1280, 640))
+        # Verify non-blank image (more than 1 unique color)
+        extrema = img.convert("RGB").getextrema()
+        tc.assertTrue(any(lo != hi for lo, hi in extrema), "Social preview PNG appears completely blank")
 
 
 class TestGenAssetsBanner(unittest.TestCase):
@@ -323,12 +338,12 @@ class TestGenAssetsSocial(unittest.TestCase):
                     ],
                 )
                 self.assertEqual(proc.returncode, 0, f"Social failed for {preset}:\n{proc.stderr}\n{proc.stdout}")
-                img = assert_opaque_1280x640_png(self, out_png)
+                assert_opaque_1280x640_png(self, out_png)
                 if theme == "dark":
-                    # Bottom-right edge must match dark card canvas (no white viewport bleed)
-                    br = img.convert("RGB").getpixel((1279, 639))
-                    self.assertLess(sum(br) / 3, 60, f"Unexpected light bleed at BR corner for {preset}: {br}")
-                img.close()
+                    with Image.open(out_png) as img:
+                        # Bottom-right edge must match dark card canvas (no white viewport bleed)
+                        br = img.convert("RGB").getpixel((1279, 639))
+                        self.assertLess(sum(br) / 3, 60, f"Unexpected light bleed at BR corner for {preset}: {br}")
 
     def test_social_preview_pillow_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -356,8 +371,7 @@ class TestGenAssetsSocial(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("pillow-fallback", proc.stdout)
-            img = assert_opaque_1280x640_png(self, out_png)
-            img.close()
+            assert_opaque_1280x640_png(self, out_png)
 
 
 class TestPreviewRender(unittest.TestCase):
@@ -509,14 +523,17 @@ Use `preview_render.py` before pushing to GitHub.
                 self.assertTrue(png.is_file(), f"Missing screenshot: {png}")
                 self.assertGreater(png.stat().st_size, 5_000, f"Screenshot too small: {png}")
 
-            with Image.open(light_png) as im_light, Image.open(dark_png) as im_dark:
+            with Image.open(light_png) as im_light, Image.open(dark_png) as im_dark, Image.open(desync_png) as im_desync:
                 self.assertGreaterEqual(im_light.width, 800)
                 self.assertGreaterEqual(im_dark.width, 800)
-                # Top-left outer canvas pixel must be bright on light preview and dark on dark preview
+                self.assertGreaterEqual(im_desync.width, 800)
+                # Top-left outer canvas pixel must be bright on light/desync preview and dark on dark preview
                 lr, lg, lb = im_light.convert("RGB").getpixel((5, 5))
                 dr, dg, db = im_dark.convert("RGB").getpixel((5, 5))
+                sr, sg, sb = im_desync.convert("RGB").getpixel((5, 5))
                 self.assertGreater((lr + lg + lb) / 3, 220, f"Expected light canvas, got {(lr, lg, lb)}")
                 self.assertLess((dr + dg + db) / 3, 40, f"Expected dark canvas, got {(dr, dg, db)}")
+                self.assertGreater((sr + sg + sb) / 3, 220, f"Expected desync light outer canvas, got {(sr, sg, sb)}")
 
     def test_relative_out_dir_screenshot(self) -> None:
         """Regression test: headless --screenshot must resolve relative --out-dir paths on Windows."""
@@ -547,6 +564,375 @@ Use `preview_render.py` before pushing to GitHub.
             png = root / ".rel-preview" / "preview-light.png"
             self.assertTrue(png.is_file(), f"Missing screenshot at relative path: {png}")
             self.assertGreater(png.stat().st_size, 5_000)
+
+
+class TestGenAssetsRegressions(unittest.TestCase):
+    def test_safe_relative_posix_and_repo_root_detection(self) -> None:
+        self.assertEqual(
+            gen_assets._safe_relative_posix(Path("banner-dark.svg"), ".github/assets"),
+            ".github/assets/banner-dark.svg",
+        )
+        self.assertEqual(
+            gen_assets._safe_relative_posix(Path("banner-dark.svg"), "./.github/assets"),
+            ".github/assets/banner-dark.svg",
+        )
+        self.assertEqual(
+            gen_assets._safe_relative_posix(Path("banner-dark.svg"), "../assets"),
+            "../assets/banner-dark.svg",
+        )
+        self.assertEqual(
+            gen_assets._safe_relative_posix(Path("banner-dark.svg"), "./assets"),
+            "assets/banner-dark.svg",
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "my-repo"
+            repo.mkdir(parents=True)
+            outside_cwd = root / "elsewhere"
+            outside_cwd.mkdir(parents=True)
+            deep_out = repo / "a" / "b" / "c" / "d" / "assets"
+            (repo / "README.md").write_text("# Demo\n", encoding="utf-8")
+
+            # Auto-detected repo root (within 6 parent levels) when out_dir is outside CWD
+            proc_auto = run_py(
+                GEN_ASSETS,
+                ["banner", "--title", "AutoRoot", "--out-dir", str(deep_out)],
+                cwd=outside_cwd,
+            )
+            self.assertEqual(proc_auto.returncode, 0, proc_auto.stderr)
+            self.assertIn('srcset="a/b/c/d/assets/banner-dark.svg"', proc_auto.stdout)
+
+            # Explicit --repo-root override
+            explicit_out = repo / "docs" / "images"
+            proc_explicit = run_py(
+                GEN_ASSETS,
+                [
+                    "banner",
+                    "--title",
+                    "ExplicitRoot",
+                    "--out-dir",
+                    str(explicit_out),
+                    "--repo-root",
+                    str(repo),
+                ],
+                cwd=outside_cwd,
+            )
+            self.assertEqual(proc_explicit.returncode, 0, proc_explicit.stderr)
+            self.assertIn('srcset="docs/images/banner-light.svg"', proc_explicit.stdout)
+            self.assertNotIn("\r\n", (explicit_out / "banner-light.svg").read_text(encoding="utf-8"))
+
+    def test_cjk_wrapping_and_pillow_cjk_fallback(self) -> None:
+        cjk_fit = "这是一段没有空格的中文副标题用于测试在社交预览卡片中的两行自动换行显示效果是否完全保留内容"
+        fit_lines = gen_assets._wrap_tagline_lines(cjk_fit, font_size=26, max_width=920, max_lines=2)
+        self.assertEqual(len(fit_lines), 2, f"Expected 2 wrapped CJK lines, got: {fit_lines}")
+        self.assertEqual("".join(fit_lines), cjk_fit)
+
+        cjk_long = (
+            "这是一段超长且没有空格的中文副标题用于严格验证在社交预览卡片中的两行自动换行与末尾省略号截断行为"
+            "确保即使在极长中文描述下也不会溢出安全区域边界并且第一行完整保留第二行干净截断"
+        )
+        lines = gen_assets._wrap_tagline_lines(cjk_long, font_size=26, max_width=920, max_lines=2)
+        self.assertEqual(len(lines), 2, f"Expected 2 wrapped CJK lines, got: {lines}")
+        self.assertFalse(lines[0].endswith("..."))
+        self.assertTrue(lines[1].endswith("..."))
+        for ln in lines:
+            self.assertLessEqual(gen_assets.estimate_text_px(ln, 26, factor=0.58), 920.0)
+
+        font = gen_assets._load_pil_font(26, bold=False, mono=True, need_cjk=True)
+        font_path = getattr(font, "path", "") or ""
+        if sys.platform == "win32":
+            self.assertTrue(
+                any(k in font_path.lower() for k in ("msyh", "simhei", "simsun")),
+                f"Expected Windows CJK font, got {font_path!r}",
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_png = Path(tmp) / "cjk-social.png"
+            proc = run_py(
+                GEN_ASSETS,
+                [
+                    "social",
+                    "--title",
+                    "中文项目标题仓库演示超长名称测试自动截断与排版效果是否正常",
+                    "--tagline",
+                    cjk_long,
+                    "--preset",
+                    "terminal-hacker",
+                    "--theme",
+                    "dark",
+                    "--tag",
+                    "零依赖",
+                    "--tag",
+                    "中文支持",
+                    "--out",
+                    str(out_png),
+                ],
+                env_extra={"REPO_CRAFT_BROWSER": "none"},
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("pillow-fallback", proc.stdout)
+            assert_opaque_1280x640_png(self, out_png)
+
+    def test_long_title_truncation_no_pill_overlap_and_empty_title_rejected(self) -> None:
+        long_title = "Enterprise Distributed Workflow Orchestration Engine V2"  # 55 chars
+        with tempfile.TemporaryDirectory() as tmp:
+            for preset in ("minimal-mono", "craft-badge"):
+                out_dir = Path(tmp) / preset
+                proc = run_py(
+                    GEN_ASSETS,
+                    [
+                        "banner",
+                        "--title",
+                        long_title,
+                        "--tagline",
+                        "Long title & pill clearance check.",
+                        "--preset",
+                        preset,
+                        "--tag",
+                        "Python 3.10+",
+                        "--tag",
+                        "Apache-2.0",
+                        "--tag",
+                        "Zero-Dependencies",
+                        "--out-dir",
+                        str(out_dir),
+                    ],
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                root = assert_strict_svg_compliance(self, out_dir / "banner-light.svg", max_bytes=30_000)
+
+                pill_xs = [
+                    float(el.attrib["x"])
+                    for el in root.iter(f"{SVG_NS}rect")
+                    if el.attrib.get("height") == "30" and "x" in el.attrib
+                ]
+                self.assertEqual(len(pill_xs), 3)
+                leftmost_pill_x = min(pill_xs)
+
+                title_x = 82.0 if preset == "minimal-mono" else 150.0
+                title_nodes = [
+                    el
+                    for el in root.iter(f"{SVG_NS}text")
+                    if float(el.attrib.get("x", "-1")) == title_x and el.attrib.get("font-weight") == "700"
+                ]
+                self.assertEqual(len(title_nodes), 1)
+                t_node = title_nodes[0]
+                t_text = t_node.text or ""
+                t_size = float(t_node.attrib["font-size"])
+                self.assertTrue(t_text.endswith("..."), f"Expected ellipsis truncation in {preset}, got {t_text!r}")
+                est_right = title_x + gen_assets.estimate_text_px(t_text, t_size, factor=0.62)
+                self.assertLess(
+                    est_right,
+                    leftmost_pill_x - 20.0,
+                    f"{preset} title ({est_right:.1f}) overlaps pill ({leftmost_pill_x:.1f})",
+                )
+
+            very_long_title = "A" * 75
+            for other_preset in ("product-studio", "terminal-hacker", "editorial-docs"):
+                out_dir = Path(tmp) / other_preset
+                proc = run_py(
+                    GEN_ASSETS,
+                    [
+                        "banner",
+                        "--title",
+                        very_long_title,
+                        "--preset",
+                        other_preset,
+                        "--tag",
+                        "CLI",
+                        "--out-dir",
+                        str(out_dir),
+                    ],
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                assert_strict_svg_compliance(self, out_dir / "banner-light.svg", max_bytes=30_000)
+                self.assertIn("...", (out_dir / "banner-light.svg").read_text(encoding="utf-8"))
+
+        for cmd_name in ("banner", "social"):
+            for bad_title in ("", "   "):
+                proc = run_py(GEN_ASSETS, [cmd_name, "--title", bad_title])
+                self.assertEqual(proc.returncode, 2, f"{cmd_name} with {bad_title!r} should exit 2")
+                self.assertIn("Error:", proc.stderr)
+                self.assertNotIn("Traceback", proc.stderr)
+
+    def test_terminal_hard_15kb_byte_cap(self) -> None:
+        huge_log = "\n".join(f"line-{idx:02d} " + ("<tag>&\"x\" " * 25) for idx in range(50))
+        svg = gen_assets.build_terminal_svg("zsh — huge", "run-all --verbose", huge_log)
+        raw_bytes = svg.encode("utf-8")
+        self.assertLessEqual(len(raw_bytes), 15_000)
+        self.assertIn("... (output truncated)", svg)
+        ET.fromstring(svg)
+
+    def test_cli_validation_warnings_and_clean_exit_codes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            # Bad --accent values exit 2 without traceback
+            for bad_accent in ("red", "", "123456", "#12345"):
+                proc = run_py(
+                    GEN_ASSETS,
+                    ["banner", "--title", "Valid", "--accent", bad_accent, "--out-dir", str(tmp_dir / "b")],
+                )
+                self.assertEqual(proc.returncode, 2, f"Expected exit 2 for accent={bad_accent!r}")
+                self.assertIn("Error:", proc.stderr)
+                self.assertNotIn("Traceback", proc.stderr)
+
+            # Missing --output-file exits 2 without traceback
+            proc_term = run_py(
+                GEN_ASSETS,
+                ["terminal", "--output-file", str(tmp_dir / "does-not-exist.txt"), "--out", str(tmp_dir / "t.svg")],
+            )
+            self.assertEqual(proc_term.returncode, 2)
+            self.assertIn("Error:", proc_term.stderr)
+            self.assertNotIn("Traceback", proc_term.stderr)
+
+            # >3 --tag flags emit Warning to stderr
+            proc_warn = run_py(
+                GEN_ASSETS,
+                [
+                    "banner",
+                    "--title",
+                    "TagsWarn",
+                    "--tag",
+                    "A",
+                    "--tag",
+                    "B",
+                    "--tag",
+                    "C",
+                    "--tag",
+                    "D",
+                    "--tag",
+                    "E",
+                    "--out-dir",
+                    str(tmp_dir / "w"),
+                ],
+            )
+            self.assertEqual(proc_warn.returncode, 0, proc_warn.stderr)
+            self.assertIn("Warning: ignoring 2 extra --tag values (max 3).", proc_warn.stderr)
+
+
+class TestPreviewRenderRegressions(unittest.TestCase):
+    def test_inline_gfm_entities_urls_parens_attrs_and_unclosed_tags(self) -> None:
+        md = (
+            "Copyright &copy; 2026 &mdash; &#x2764; &#123; &lt; &gt; &amp; &quot;\n\n"
+            "[Search](https://example.com/search?a=1&b=2) and "
+            "[Already](https://example.com/search?a=1&amp;b=2)\n\n"
+            "[Wiki](https://en.wikipedia.org/wiki/Foo_(bar)) and [js](javascript:alert(1))\n\n"
+            "[**Bold** label](https://example.com) and [**Bold** `code`](https://example.com/c)\n\n"
+            '<img alt="1 > 0" src="https://example.com/a.png">\n\n'
+            "<script>window.__unclosed = 1\n\n"
+            "## Surviving Section\n\n"
+            "Paragraph after unclosed script survives!\n\n"
+            "Inline prefix <script>alert(1)\n\n"
+            "Paragraph after inline unclosed script survives!\n\n"
+            "<style>.unclosed { color: red;\n\n"
+            "Paragraph after unclosed style survives!\n\n"
+            "- Level 1\n"
+            "  - Level 2\n"
+            "    - Level 3\n"
+            "  - Level 2b\n"
+            "- Level 1b\n\n"
+            "1. Step one\n"
+            "   - Sub bullet\n"
+            "2. Step two\n"
+        )
+        out_html = preview_render.render_markdown_to_sanitized_html(md, emulate_media="light")
+
+        # Entities preserved without double-escaping
+        for ent in ("&copy;", "&mdash;", "&#x2764;", "&#123;", "&lt;", "&gt;", "&amp;", "&quot;"):
+            self.assertIn(ent, out_html)
+        self.assertNotIn("&amp;copy;", out_html)
+        self.assertNotIn("&amp;mdash;", out_html)
+
+        # URL query strings escaped once (&amp;), never double-escaped (&amp;amp;)
+        self.assertIn('href="https://example.com/search?a=1&amp;b=2"', out_html)
+        self.assertNotIn("&amp;amp;", out_html)
+
+        # Balanced parens with zero stray ')'
+        self.assertIn('<a href="https://en.wikipedia.org/wiki/Foo_(bar)">Wiki</a>', out_html)
+        self.assertIn("<a>js</a>", out_html)
+        self.assertNotIn("js</a>)", out_html)
+        self.assertNotIn("Wiki</a>)", out_html)
+
+        # Inline emphasis/code inside link labels
+        self.assertIn('<a href="https://example.com"><strong>Bold</strong> label</a>', out_html)
+        self.assertIn('<a href="https://example.com/c"><strong>Bold</strong> <code>code</code></a>', out_html)
+
+        # '>' inside quoted HTML attribute not split prematurely
+        self.assertIn('<img alt="1 &gt; 0" src="https://example.com/a.png">', out_html)
+
+        # Unclosed <script> / <style> did not eat following headings/paragraphs
+        self.assertNotIn("<script", out_html.lower())
+        self.assertNotIn("<style", out_html.lower())
+        self.assertIn("Surviving Section", out_html)
+        self.assertIn("Paragraph after unclosed script survives!", out_html)
+        self.assertIn("Paragraph after inline unclosed script survives!", out_html)
+        self.assertIn("Paragraph after unclosed style survives!", out_html)
+
+        # 3-level nested <ul> tree + nested <ul> inside <ol>
+        self.assertEqual(out_html.count("<ul>"), 4, f"Expected 4 <ul> tags:\n{out_html}")
+        self.assertEqual(out_html.count("</ul>"), 4)
+        self.assertEqual(out_html.count("<ol>"), 1)
+        self.assertIn("<li>Level 2\n<ul>\n<li>Level 3</li>\n</ul></li>", out_html)
+        self.assertIn("<li>Step one\n<ul>\n<li>Sub bullet</li>\n</ul></li>", out_html)
+
+    def test_github_slug_parity_with_audit_readme(self) -> None:
+        samples = [
+            "Quick Start",
+            "API Reference (v2.0)",
+            "C++ & Rust Bindings",
+            "🚀 Getting Started!",
+            "**Bold** & *Italic* `Code` [Docs](https://example.com)",
+            "![Icon](icon.png) Overview",
+            "中文标题 2.0 — 快速开始",
+            "snake_case_identifier",
+            "~~Deprecated~~ Options",
+            "1.2.3 Release Notes",
+        ]
+        for heading in samples:
+            self.assertEqual(
+                preview_render.github_slug(heading),
+                audit_readme.github_slug(heading),
+                f"Slug mismatch for {heading!r}",
+            )
+
+    def test_cli_errors_warnings_and_lf_newlines(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            readme = tmp_dir / "README.md"
+            readme.write_text("# Hello\n\nBody.\n", encoding="utf-8")
+
+            # Missing README exits 2
+            p1 = run_py(PREVIEW_RENDER, [str(tmp_dir / "missing.md"), "--out-dir", str(tmp_dir / "o1")])
+            self.assertEqual(p1.returncode, 2)
+            self.assertIn("Error:", p1.stderr)
+            self.assertNotIn("Traceback", p1.stderr)
+
+            # Bogus --themes exits 2
+            p2 = run_py(PREVIEW_RENDER, [str(readme), "--themes", "bogus", "--out-dir", str(tmp_dir / "o2")])
+            self.assertEqual(p2.returncode, 2)
+            self.assertIn("Error:", p2.stderr)
+            self.assertNotIn("Traceback", p2.stderr)
+
+            # REPO_CRAFT_BROWSER=none --screenshot exits 2
+            p3 = run_py(
+                PREVIEW_RENDER,
+                [str(readme), "--screenshot", "--out-dir", str(tmp_dir / "o3")],
+                env_extra={"REPO_CRAFT_BROWSER": "none"},
+            )
+            self.assertEqual(p3.returncode, 2)
+            self.assertIn("Error:", p3.stderr)
+            self.assertNotIn("Traceback", p3.stderr)
+
+            # Out-of-range --viewport-height emits warning & HTML uses LF newlines
+            out_ok = tmp_dir / "o4"
+            p4 = run_py(
+                PREVIEW_RENDER,
+                [str(readme), "--themes", "light", "--viewport-height", "9999", "--out-dir", str(out_ok)],
+            )
+            self.assertEqual(p4.returncode, 0, p4.stderr)
+            self.assertIn("Warning: clamping --viewport-height", p4.stderr)
+            self.assertNotIn(b"\r\n", (out_ok / "preview-light.html").read_bytes())
 
 
 if __name__ == "__main__":

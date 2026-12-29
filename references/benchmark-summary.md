@@ -9,7 +9,7 @@
 
 | Metric | `cli` (25) | `library` (25) | `ai-agent` (25) | `app` (25) | `plugin` (20) | `hardware` (12) | **Breakout All (132)** | `contrast-low` (16) | **Delta (Brk − Low)** |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Median Stars** | 36,910 | 37,972 | 93,277 | 65,537 | 14,241 | 12,869 | **38,802** | 9 | — |
+| **Median Stars** | 36,910 | 37,972 | 93,277 | 65,537 | 14,241 | 12,870 | **38,802** | 9 | — |
 | **Median README Lines** | 402 | 131 | 187 | 165 | 221 | 124.5 | **190** | 145.5 | +44.5 |
 | **Median README Words** | 1,338 | 569 | 963 | 879 | 1,411 | 716 | **976** | 1,432 | **−456 (−32%)** |
 | **Median About Chars** | 44 | 66 | 61 | 104 | 59.5 | 62.5 | **61** | 135.5 | **−74.5 (2.2× tighter)** |
@@ -28,7 +28,9 @@
 | **Mermaid Diagram** | 0.0% | 0.0% | 0.0% | 4.0% | 0.0% | 0.0% | **0.8%** (1/132) | 0.0% | +0.8pp |
 | **`<details>` Accordions** | 28.0% | 16.0% | 24.0% | 8.0% | 30.0% | 0.0% | **18.9%** | 6.2% | +12.7pp |
 | **GitHub Alerts** | 20.0% | 8.0% | 24.0% | 24.0% | 20.0% | 8.3% | **18.2%** | 6.2% | +12.0pp |
-| **SPDX License Present** | 100.0% | 100.0% | 88.0% | 100.0% | 100.0% | 100.0% | **97.7%** | 87.5% | +10.2pp |
+| **License Present\*** | 100.0% | 100.0% | 88.0% | 100.0% | 100.0% | 100.0% | **97.7%** | 87.5% | +10.2pp |
+
+*\*Among breakout repos with a detected license (`97.7%`), `87.1%` carry standard SPDX IDs and `10.6%` use custom/"Other" licenses.*
 
 ---
 
@@ -38,6 +40,6 @@
 2. **Above-the-Fold Visual Proof (`90.2%` overall, `100%` apps, `92%` CLIs):** Almost every breakout repo proves what it looks like or does inside the top 45 lines—UI screenshots (`app`), terminal recordings/benchmarks (`cli`), or SVG wordmark + runnable 6–15 line API taste (`library`).
 3. **HTML5 `<picture>` Beat Legacy `#gh-dark-mode-only` 8-to-1 (`24.2%` vs. `3.0%`):** Always ship light/dark assets via `<picture><source media="(prefers-color-scheme: dark)">` with opaque rounded cards so text stays readable even if a viewer's GitHub theme overrides their OS theme.
 4. **Mermaid Is Practically Absent in Top READMEs (`0.8%`, 1/132):** Only `spacedriveapp/spacedrive` embeds Mermaid. Top repos prefer custom light/dark `<picture>` SVGs/PNGs or 5–8 line ASCII mental-model loops over cramped Mermaid graphs.
-5. **Tighter Metadata Wins Discovery:** Breakout `About` descriptions are **2.2× shorter** (`61` vs. `135.5` chars), **87.1%** set curated topics (median `8`), **81.1%** set a homepage URL, and **97.7%** include an SPDX license.
+5. **Tighter Metadata Wins Discovery:** Breakout `About` descriptions are **2.2× shorter** (`61` vs. `135.5` chars), **87.1%** set curated topics (median `8`), **81.1%** set a homepage URL, and **97.7%** include a license (`87.1%` standard SPDX, `10.6%` custom/"Other").
 6. **Badge Restraint & Near-Zero AI Slop:** Median badge count is **4** (`19.7%` use **0 badges**, rising to `28%` in `ai-agent` and `35%` in `plugin`). Zero of 132 repos use *"unleash"*, *"supercharge"*, *"game-changer"*, *"harness the power"*, *"one-stop"*, *"comprehensive solution"*, or *"cutting-edge"*.
 7. **2026 Agent-Native Signals:** **48%** of top `ai-agent` repos expose MCP instructions, **24%** mention Agent Skills, and leading libraries/agents (`browser-use`, `pydantic`, `polars`) now surface `llms.txt` or copy-paste agent install prompts right in the hero.

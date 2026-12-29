@@ -27,9 +27,9 @@ Check contrast (**`>= 4.5:1`** body text; **`>= 3.0:1`** display headings/icons/
 ## 3. Five Anti-Cookie-Cutter Visual Presets
 
 ### Layout & Component Rules
-- **`minimal-mono`** *(Swiss typographic restraint)*: No banner by default (or slim left-aligned `1280×160` hairline wordmark). Left-aligned `# name` → 1-sentence pitch → `<= 3` neutral `flat`/`flat-square` badges (`color=1f2328`) → immediate install & minimal code snippet.
+- **`minimal-mono`** *(Swiss typographic restraint)*: No banner by default (or slim left-aligned `1280×180` hairline wordmark). Left-aligned `# name` → 1-sentence pitch → `<= 3` neutral `flat`/`flat-square` badges (`color=1f2328`) → immediate install & minimal code snippet.
 - **`product-studio`** *(Polished launch storefront)*: Centered `1280×300` `<picture>` SVG banner + 1-sentence pitch + `<= 4` `flat` badges + quick-nav bar → full-width framed 2× Retina screenshot (Light+Dark `<picture>`) or `user-attachments` MP4.
-- **`terminal-hacker`** *(Authentic ANSI terminal craft)*: No marketing banner. Compact left header + `<= 3–4` `flat-square` badges (`labelColor=151b23`) → framed **`880×340` Pure-SVG Terminal Card** (`#0d1117` body, `#161b22` titlebar, `#30363d` border — universal across Light/Dark GitHub) or `vhs` demo → copy-paste install + `<kbd>`/flag table.
+- **`terminal-hacker`** *(Authentic ANSI terminal craft)*: Compact `1280×260` `<picture>` terminal-chrome banner (or compact left header) + `<= 3–4` `flat-square` badges (`labelColor=151b23`) → framed **Pure-SVG Terminal Card** (`width=880`, auto-height, `<= 15 KB`; `#0d1117` body, `#161b22` titlebar, `#30363d` border — universal across Light/Dark GitHub) or `vhs` demo → copy-paste install + `<kbd>`/flag table.
 - **`editorial-docs`** *(Calm technical handbook)*: Calm `1280×260` `<picture>` SVG pair (Georgia serif display + sans subtitle) → 2-sentence abstract → `<= 5` muted `flat` badges + TOC bar → schematic + Quick Start + aligned benchmark tables + `<details>` API/BibTeX.
 - **`craft-badge`** *(Compact maker utility)*: No tall `1280×320` banner. Centered `72×72` geometric emblem (or `1200×180` mark) + `<h1 align="center">` + 1-sentence pitch + `<= 4` `flat-square` badges → 2-column **Before / After** HTML `<table>` → 1-line install → `<details>` config.
 
@@ -86,7 +86,7 @@ Check contrast (**`>= 4.5:1`** body text; **`>= 3.0:1`** display headings/icons/
 
 ## 6. Social Preview (`1280×640`), Motion Media & Mermaid Restraint
 
-### Social Preview PNG (`docs/assets/social-preview.png`)
+### Social Preview PNG (`assets/social-preview.png` or `docs/assets/social-preview.png`)
 - **Spec:** Exact **`1280 × 640 px`**, **100% opaque PNG** (zero transparency), strictly **`< 1 MB`** (target `<= 400 KB`). Floor: title `>= 56–72px`, subtitle `>= 24–28px`, chips `>= 18px`.
 
 ```text
@@ -110,7 +110,7 @@ Check contrast (**`>= 4.5:1`** body text; **`>= 3.0:1`** display headings/icons/
   ffmpeg -i raw.mov -vcodec libx264 -pix_fmt yuv420p -crf 24 -vf "scale='min(1280,iw)':-2" -movflags +faststart -an demo.mp4
   ```
 - **Short `3–8s` CLI demo → GIF** (`<= 1.5 MB` target, `<= 2.5 MB` max, `15–20 fps`, `800–1000px`): record with Charmbracelet `vhs` (`Set Theme "GitHub Dark"`, `Set Width 1100`) or `agg --font-size 22 --theme github-dark --speed 1.6 demo.cast demo.gif`.
-- **Static CLI output → Pure-SVG Terminal Card** (`< 10 KB`, `#0d1117` canvas, `#161b22` titlebar, `#30363d` border).
+- **Static CLI output → Pure-SVG Terminal Card** (`width=880`, auto-height, `<= 15 KB`, `#0d1117` canvas, `#161b22` titlebar, `#30363d` border).
 
 ### Mermaid Restraint (`0.76%` Real-World Usage — `1/132` Breakouts)
 - Do **not** emit Mermaid by default; prefer dark/light `<picture>` SVG/PNG or 5-line ASCII loops.

@@ -13,6 +13,7 @@ Token is obtained strictly in memory via `gh auth token` and NEVER printed or wr
 
 from __future__ import annotations
 
+import argparse
 import base64
 import concurrent.futures
 import datetime as dt
@@ -118,10 +119,8 @@ HARDWARE_BACKUPS = [
 
 CONTRAST_TARGET_COUNT = 16
 
-OUTPUT_JSON = Path(r"d:\Work_Project\ZCodeProject\repo-craft\research\data\group2_app_plugin_hw.json")
-SCRATCH_README_DIR = Path(
-    r"C:\Users\Administrator\.gemini\antigravity\brain\0e923815-20ee-4f9d-b241-25fe22fcf676\scratch\readmes"
-)
+OUTPUT_JSON = Path(__file__).resolve().parents[1] / "data" / "group2_app_plugin_hw.json"
+SCRATCH_README_DIR: Path | None = None
 
 # ---------------------------------------------------------------------------
 # GitHub API helpers (token strictly in memory)
@@ -823,6 +822,7 @@ def fetch_repo_record(
     token: str,
     anon_label: str | None = None,
     save_readme: bool = True,
+    cache_dir: Path | None = None,
 ) -> dict[str, Any] | None:
     meta, status, _ = gh_get_json(f"https://api.github.com/repos/{repo_full}", token)
     if not meta or status != 200:
@@ -854,11 +854,12 @@ def fetch_repo_record(
 
     metrics = analyze_readme(readme_text, actual_full, homepage_raw)
 
-    # Save raw README to local scratch cache for deep qualitative inspection
-    if save_readme and readme_text:
-        SCRATCH_README_DIR.mkdir(parents=True, exist_ok=True)
+    # Save raw README to optional cache dir if explicitly requested
+    target_cache_dir = cache_dir if cache_dir is not None else SCRATCH_README_DIR
+    if save_readme and readme_text and target_cache_dir is not None:
+        target_cache_dir.mkdir(parents=True, exist_ok=True)
         safe_id = (anon_label or actual_full).replace("/", "__")
-        cat_dir = SCRATCH_README_DIR / category
+        cat_dir = target_cache_dir / category
         cat_dir.mkdir(parents=True, exist_ok=True)
         (cat_dir / f"{safe_id}.md").write_text(readme_text, encoding="utf-8")
 
@@ -1012,12 +1013,13 @@ def fetch_group(
     category: str,
     target_min: int,
     token: str,
+    cache_dir: Path | None = None,
 ) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     seen_actual: set[str] = set()
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
-        fut_map = {ex.submit(fetch_repo_record, r, category, token): r for r in repos}
+        fut_map = {ex.submit(fetch_repo_record, r, category, token, None, True, cache_dir): r for r in repos}
         for fut in concurrent.futures.as_completed(fut_map):
             rec = fut.result()
             if rec and rec["repo"].lower() not in seen_actual:
@@ -1028,7 +1030,7 @@ def fetch_group(
         for b in backups:
             if len(results) >= target_min:
                 break
-            rec = fetch_repo_record(b, category, token)
+            rec = fetch_repo_record(b, category, token, None, True, cache_dir)
             if rec and rec["repo"].lower() not in seen_actual:
                 seen_actual.add(rec["repo"].lower())
                 results.append(rec)
@@ -1039,19 +1041,35 @@ def fetch_group(
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Mine group2 app/plugin/hardware/contrast-low repos.")
+    parser.add_argument(
+        "--out",
+        default=str(OUTPUT_JSON),
+        help="Output JSON path",
+    )
+    parser.add_argument(
+        "--cache-dir",
+        default="",
+        help="Optional directory to cache raw README markdown files for qualitative inspection",
+    )
+    args = parser.parse_args()
+
+    out_path = Path(args.out)
+    cache_dir = Path(args.cache_dir) if args.cache_dir else None
+
     print("Authenticating via `gh auth token` (in memory only)...")
     token = get_gh_token()
 
     print("Fetching Group 2a: app...")
-    app_recs = fetch_group(APP_REPOS, APP_BACKUPS, "app", target_min=20, token=token)
+    app_recs = fetch_group(APP_REPOS, APP_BACKUPS, "app", target_min=20, token=token, cache_dir=cache_dir)
     print(f"  app collected: {len(app_recs)}")
 
     print("Fetching Group 2b: plugin...")
-    plugin_recs = fetch_group(PLUGIN_REPOS, PLUGIN_BACKUPS, "plugin", target_min=18, token=token)
+    plugin_recs = fetch_group(PLUGIN_REPOS, PLUGIN_BACKUPS, "plugin", target_min=18, token=token, cache_dir=cache_dir)
     print(f"  plugin collected: {len(plugin_recs)}")
 
     print("Fetching Group 2c: hardware...")
-    hw_recs = fetch_group(HARDWARE_REPOS, HARDWARE_BACKUPS, "hardware", target_min=10, token=token)
+    hw_recs = fetch_group(HARDWARE_REPOS, HARDWARE_BACKUPS, "hardware", target_min=10, token=token, cache_dir=cache_dir)
     print(f"  hardware collected: {len(hw_recs)}")
 
     print("Discovering & fetching Group 2d: contrast-low (strictly anonymized)...")
@@ -1061,7 +1079,7 @@ def main() -> int:
         futs = []
         for idx, repo_name in enumerate(contrast_candidates, start=1):
             anon_id = f"contrast/sample-{idx:02d}"
-            futs.append(ex.submit(fetch_repo_record, repo_name, "contrast-low", token, anon_id, True))
+            futs.append(ex.submit(fetch_repo_record, repo_name, "contrast-low", token, anon_id, True, cache_dir))
         for fut in concurrent.futures.as_completed(futs):
             rec = fut.result()
             if rec:
@@ -1075,10 +1093,10 @@ def main() -> int:
     print(f"  contrast-low collected: {len(contrast_recs)}")
 
     all_records = app_recs + plugin_recs + hw_recs + contrast_recs
-    OUTPUT_JSON.parent.mkdir(parents=True, exist_ok=True)
-    OUTPUT_JSON.write_text(json.dumps(all_records, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(all_records, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
-    print(f"\nWrote {len(all_records)} records to {OUTPUT_JSON}")
+    print(f"\nWrote {len(all_records)} records to {out_path}")
     for cat in ("app", "plugin", "hardware", "contrast-low"):
         cnt = sum(1 for r in all_records if r["category"] == cat)
         print(f"  - {cat}: {cnt}")

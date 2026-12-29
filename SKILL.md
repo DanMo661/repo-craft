@@ -37,7 +37,7 @@ Most good open-source projects lose visitors in the first 10 seconds: either a b
 
 - **`craft` (default):** Full 4-phase storefront build or redesign (`README.md` + visual assets + audit + preview + Repo SEO checklist).
 - **`audit`:** Read-only inspection. Run Phase 0 + `scripts/audit_readme.py`, output the scorecard and prioritized fixes, and **do not edit any repository files**.
-- **`polish`:** Surgical upgrade of an existing solid README — strip AI slop, fix dark/light & GFM traps, tighten above-the-fold framing, and preserve the author's voice, custom screenshots, and anchor links.
+- **`polish`:** Surgical upgrade of an existing solid README: strip AI slop, fix dark/light & GFM traps, tighten above-the-fold framing, and preserve the author's voice, custom screenshots, and anchor links.
 - **`assets`:** Generate or refresh visual assets only (Light/Dark `<picture>` SVG banner, pure-SVG terminal card, `1280×640` Social Preview PNG).
 
 ---
@@ -46,7 +46,7 @@ Most good open-source projects lose visitors in the first 10 seconds: either a b
 
 1. **Code Truth Only:** Every command, CLI flag, dependency, runtime version, config key, and benchmark figure in README must come from actual source files, manifests, or real command output. Never fabricate `npm install` / `pip install` for unpublished packages; never invent flags or fake Roadmaps.
 2. **Zero Tier-1 Slop:** Never emit banned EN/ZH hype clichés (`blazingly fast`, `seamless`, `unleash`, `supercharge`, `game-changer`, `harness the power`, `comprehensive solution`, `一站式`, `全面赋能`, `无缝衔接`, `应运而生`, `保驾护航`) or uniform `🚀 **Bold**:` emoji bullet walls.
-3. **Dark/Light Safety by Default:** Always use HTML5 `<picture>` with `prefers-color-scheme: dark` and `light` sources plus a fallback `<img>` — never deprecated `#gh-dark-mode-only`. Never ship bare black/white ink on transparent PNGs/SVGs; wrap generated banners/cards in opaque rounded containers (`rx="16"`, 1px border) so they survive OS-vs-GitHub theme desync.
+3. **Dark/Light Safety by Default:** Always use HTML5 `<picture>` with `prefers-color-scheme: dark` and `light` sources plus a fallback `<img>`; never deprecated `#gh-dark-mode-only`. Never ship bare black/white ink on transparent PNGs/SVGs; wrap generated banners/cards in opaque rounded containers (`rx="16"`, 1px border) so they survive OS-vs-GitHub theme desync.
 4. **GitHub Sanitizer Fidelity:** Never emit `<style>`, `style="..."`, `class="..."`, `target="_blank"`, inline `<svg>`, `<foreignObject>`, Google Fonts inside SVG, or relative `<video>` paths. Always leave blank lines inside `<details>` / `<div align="center">` before Markdown syntax.
 5. **Anti-Cookie-Cutter Restraint:** Select one of the 5 distinct visual presets (`minimal-mono`, `product-studio`, `terminal-hacker`, `editorial-docs`, `craft-badge`) rather than one generic gradient template. Keep header badges `0–6` (median in top repos is `4`; `0` badges is often cleaner). Default away from sprawling Mermaid diagrams (used by only `0.8%` of breakout repos).
 6. **Honest Trade-Offs:** When comparing against incumbents, concede 1–2 genuine wins to real competitors. Include concise **Non-Goals / Limitations** when scope boundaries matter. Never run `gh repo edit` or push to remote without explicit user consent.
@@ -56,6 +56,8 @@ Most good open-source projects lose visitors in the first 10 seconds: either a b
 ## 4-Phase Workflow
 
 ### Phase 0 — Silent Reconnaissance (0 Questions Asked)
+
+*(Here `<skill_dir>` refers to the directory containing this `SKILL.md` file.)*
 
 Inspect the target repository thoroughly **before** asking the user anything:
 
@@ -81,7 +83,7 @@ Inspect the target repository thoroughly **before** asking the user anything:
 
 ### Phase 1 — 10-Second Hypothesis Card (Single Confirmation Gate)
 
-Skip Phase 1 if the user explicitly requested a zero-confirmation fast path (e.g., *"just rewrite README in EN+ZH and generate assets"*). Otherwise, send **one compact confirmation card** — never a multi-turn survey:
+Skip Phase 1 if the user explicitly requested a zero-confirmation fast path (e.g., *"just rewrite README in EN+ZH and generate assets"*). Otherwise, send **one compact confirmation card** (never a multi-turn survey):
 
 ```markdown
 I inspected `<repo-name>` (`<archetype>` · `<language/runtime>` · preset: `<preset>`). Working brief:
@@ -125,14 +127,14 @@ Execute in order:
      --title "<Name>" --tagline "<Short tagline>" --repo "<owner/repo>" \
      --preset <preset> --out assets/social-preview.png
    ```
-   *For interactive GUI apps in headless environments without live screenshots, do NOT generate fake AI UI mockups — emit a crisp capture spec (Light + Dark, `1600–1920px` 2× Retina) in the handoff checklist.*
+   *For interactive GUI apps in headless environments without live screenshots, do NOT generate fake AI UI mockups; emit a crisp capture spec (Light + Dark, `1600–1920px` 2× Retina) in the handoff checklist.*
 
 2. **Draft / Upgrade `README.md`** (and `README.zh-CN.md` / `README_ZH.md` if bilingual):
    - Follow the matched archetype's line budget, above-the-fold formula, and section sequence.
    - Move deep reference tables/specs into `docs/` or `<details><summary>...</summary>` (with blank lines after `</summary>`).
-   - If bilingual, transcreate idiomatically — never machine-translate into Chinese PPT-slop; place a flag-free language switcher (`**English** · [简体中文](README.zh-CN.md)`) in the header.
+   - If bilingual, transcreate idiomatically (never machine-translate into Chinese PPT-slop); place a flag-free language switcher (`**English** · [简体中文](README.zh-CN.md)`) in the header.
 
-3. **Run Deterministic Audit Gate (MUST PASS — Exit 0):**
+3. **Run Deterministic Audit Gate (MUST PASS, Exit 0):**
    ```bash
    python -B <skill_dir>/scripts/audit_readme.py README.md \
      --repo-root . --archetype <archetype> \
@@ -167,7 +169,7 @@ Return one clean summary containing:
 | Path | Purpose |
 | :--- | :--- |
 | `references/benchmark-summary.md` | Unified 148-repo empirical stats (132 breakouts vs. 16 contrast-low) |
-| `references/archetypes/{cli,library,ai-agent,app,plugin,hardware}.md` | Archetype-specific section order, budgets, visual proof, and skeletons |
+| `references/archetypes/` (`cli`, `library`, `ai-agent`, `app`, `plugin`, `hardware`) | Archetype-specific section order, budgets, visual proof, and skeletons |
 | `references/visual-presets.md` | 5 aesthetic presets, Primer v8+ tokens, GFM sanitizer & dark/light laws |
 | `references/anti-slop.md` | EN + ZH banned clichés, structural tells, Non-Goals & comparison rules, 10 rewrites |
 | `references/metadata-launch.md` | About formula, Topics taxonomy, bilingual sync, 2-min GitHub & Show HN checklist |
