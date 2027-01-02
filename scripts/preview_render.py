@@ -1686,6 +1686,8 @@ def render_preview(
     *,
     screenshot: bool = False,
     viewport_height: int = 1600,
+    expand_details: bool = False,
+    full_page: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Render standalone HTML (and optional PNG screenshots) for each requested theme."""
     themes = list(dict.fromkeys(t.strip().lower() for t in themes if t and t.strip()))
@@ -1700,10 +1702,11 @@ def render_preview(
     markdown_text = _read_markdown_text(readme_path)
     out_dir.mkdir(parents=True, exist_ok=True)
     raw_vh = int(viewport_height)
-    vh = max(600, min(3200, raw_vh))
+    max_vh = 6000 if full_page else 3200
+    vh = max(600, min(max_vh, raw_vh))
     if vh != raw_vh:
         print(
-            f"Warning: clamping --viewport-height {raw_vh} to {vh} (valid range: 600..3200).",
+            f"Warning: clamping --viewport-height {raw_vh} to {vh} (valid range: 600..{max_vh}).",
             file=sys.stderr,
         )
 
@@ -1722,6 +1725,8 @@ def render_preview(
             out_dir=out_dir,
             emulate_media=t_cfg["media_emulation"],
         )
+        if expand_details:
+            body_html = re.sub(r"<details(?:\s+(?!open\b)[^>]*)?>", "<details open>", body_html, flags=re.IGNORECASE)
         full_html = build_primer_html(body_html, theme, readme_name=readme_path.name)
         html_out = out_dir / f"preview-{theme}.html"
         html_out.write_text(full_html, encoding="utf-8", newline="\n")
@@ -1729,12 +1734,16 @@ def render_preview(
         entry: dict[str, Any] = {"html": html_out, "png": None}
         if screenshot and browser:
             png_out = out_dir / f"preview-{theme}.png"
+            capture_vh = vh
+            if full_page:
+                est_h = 600 + len(markdown_text.splitlines()) * 24 + body_html.count("<img ") * 220
+                capture_vh = max(vh, min(6000, est_h))
             ok = capture_html_screenshot(
                 browser=browser,
                 html_path=html_out,
                 png_path=png_out,
                 viewport_width=1280,
-                viewport_height=vh,
+                viewport_height=capture_vh,
             )
             if not ok:
                 raise RuntimeError(f"Headless browser failed to capture screenshot: {png_out}")
@@ -1769,7 +1778,17 @@ def build_parser() -> argparse.ArgumentParser:
         "--viewport-height",
         type=int,
         default=1600,
-        help="Screenshot viewport height in px, up to 3200 (default: 1600).",
+        help="Screenshot viewport height in px, up to 3200 (default: 1600; up to 6000 with --full-page).",
+    )
+    parser.add_argument(
+        "--expand-details",
+        action="store_true",
+        help="Force all <details> blocks open in the rendered preview so collapsed galleries are visible.",
+    )
+    parser.add_argument(
+        "--full-page",
+        action="store_true",
+        help="Auto-expand capture viewport height (up to 6000px) to capture below-the-fold sections.",
     )
     return parser
 
@@ -1793,6 +1812,8 @@ def main(argv: list[str] | None = None) -> int:
             themes=themes,
             screenshot=args.screenshot,
             viewport_height=args.viewport_height,
+            expand_details=args.expand_details,
+            full_page=args.full_page,
         )
     except (ValueError, FileNotFoundError, RuntimeError, OSError) as exc:
         print(f"Error: {exc}", file=sys.stderr)

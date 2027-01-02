@@ -242,7 +242,8 @@ def visual_units(text: str) -> float:
     total = 0.0
     for ch in text:
         if ord(ch) > 0x2E7F or unicodedata.east_asian_width(ch) in ("W", "F"):
-            total += 1.95
+            # ~1.00-1.04x font_size when multiplied by typical factor 0.62-0.64
+            total += 1.62
         elif ch in "WM":
             total += 1.65
         elif ch in "@%":
@@ -361,7 +362,7 @@ def _render_banner_minimal_mono(
     avail_w = max(160.0, right_cursor - title_x - 24)
     title_size = fit_font_size(title, 44, max_width=avail_w, min_size=28, factor=0.62)
     display_title = truncate_to_width(title, title_size, max_width=avail_w, factor=0.62)
-    safe_tag = truncate_to_width(tagline, 18, max_width=min(760.0, avail_w)) if tagline else ""
+    safe_tag = truncate_to_width(tagline, 18, max_width=avail_w) if tagline else ""
 
     title_y = 92 if safe_tag else 104
     tagline_svg = ""
@@ -696,7 +697,7 @@ def _render_banner_craft_badge(
     avail_w = max(160.0, right_cursor - title_x - 24)
     title_size = fit_font_size(title, 40, max_width=avail_w, min_size=24, factor=0.62)
     display_title = truncate_to_width(title, title_size, max_width=avail_w, factor=0.62)
-    safe_tag = truncate_to_width(tagline, 17.5, max_width=min(660.0, avail_w)) if tagline else ""
+    safe_tag = truncate_to_width(tagline, 17.5, max_width=avail_w) if tagline else ""
 
     title_y = 86 if safe_tag else 104
     tagline_svg = ""
@@ -923,6 +924,17 @@ def _find_space_break(fit: str, min_cols: int) -> int:
     return last_space
 
 
+def _find_delimiter_break(fit: str, min_cols: int) -> int:
+    """Return index right after rightmost token delimiter (, / | ; :) at >= min_cols, or -1."""
+    cols = 0
+    last_delim = -1
+    for idx, ch in enumerate(fit):
+        cols += _mono_cols(ch)
+        if ch in ",/|;:" and cols >= min_cols and idx + 1 < len(fit):
+            last_delim = idx + 1
+    return last_delim
+
+
 def _wrap_mono_line(line: str, max_cols: int) -> list[str]:
     """Wrap overly long terminal lines cleanly by monospace display columns without clipping."""
     if not line:
@@ -943,8 +955,13 @@ def _wrap_mono_line(line: str, max_cols: int) -> list[str]:
             chunks.append(remaining[:split_at])
             tail = remaining[split_at + 1 :].lstrip(" ")
         else:
-            chunks.append(fit)
-            tail = rest.lstrip(" ") if rest.startswith(" ") else rest
+            delim_at = _find_delimiter_break(fit, max(1, max_cols // 3))
+            if delim_at != -1:
+                chunks.append(remaining[:delim_at])
+                tail = remaining[delim_at:].lstrip(" ")
+            else:
+                chunks.append(fit)
+                tail = rest.lstrip(" ") if rest.startswith(" ") else rest
         remaining = ("  " + tail) if tail else ""
     if remaining:
         chunks.append(remaining)

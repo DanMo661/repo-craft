@@ -1507,7 +1507,18 @@ def detect_archetype(repo_root: Path, parsed: ParsedMarkdown) -> str:
         try:
             pkg = json.loads(pkg_json.read_text(encoding="utf-8", errors="ignore"))
             engines = pkg.get("engines") or {}
-            if isinstance(engines, dict) and "vscode" in engines:
+            keywords = pkg.get("keywords") or []
+            kw_low = [str(k).strip().lower() for k in keywords if isinstance(k, str)]
+            has_plugin_kw = any(
+                k in ("plugin", "dsh-plugin", "dsh-plugins", "cordis-plugin", "obsidian-plugin", "vscode-extension", "browser-extension", "chrome-extension", "firefox-extension", "agent-skill", "agent-skills")
+                or k.endswith(("-plugin", "-plugins", "-extension"))
+                for k in kw_low
+            )
+            if (
+                (isinstance(engines, dict) and "vscode" in engines)
+                or any(k in pkg for k in ("dsh", "contributes", "obsidian", "manifest_version"))
+                or has_plugin_kw
+            ):
                 return "plugin"
             if pkg.get("bin"):
                 return "cli"
@@ -1540,17 +1551,21 @@ def detect_archetype(repo_root: Path, parsed: ParsedMarkdown) -> str:
         except OSError:
             pass
 
-    # 2. README text signals
+    # 2. README text signals (keep \b for ASCII terms; never wrap CJK terms in \b)
     head_text = "\n".join(parsed.prose_lines[:60]).lower()
-    if re.search(r"\b(?:agent skill|github action|vs ?code extension|browser extension|ide plugin)\b", head_text):
+    if re.search(
+        r"\b(?:agent skill|github action|vs ?code extension|browser extension|ide plugin|dsh plugin|cordis plugin|obsidian plugin)\b|"
+        r"(?:工作流插件|浏览器扩展|编辑器插件|一体化.{0,6}插件|主题.{0,6}插件|状态条插件|仪表盘.{0,6}插件)",
+        head_text,
+    ):
         return "plugin"
-    if re.search(r"\b(?:stm32|esp32|arduino|pcb|firmware|gpio|microcontroller|嵌入式|固件)\b", head_text):
+    if re.search(r"\b(?:stm32|esp32|arduino|pcb|firmware|gpio|microcontroller)\b|(?:嵌入式|固件|单片机)", head_text):
         return "hardware"
-    if re.search(r"\b(?:mcp server|ai agent|llm|ollama|rag|multi-agent|智能体)\b", head_text):
+    if re.search(r"\b(?:mcp server|ai agent|llm|ollama|rag|multi-agent)\b|(?:多智能体|智能体)", head_text):
         return "ai-agent"
-    if re.search(r"\b(?:desktop app|web app|self-hosted|dashboard|gui|浏览器应用|桌面应用)\b", head_text):
+    if re.search(r"\b(?:desktop app|web app|self-hosted|dashboard|gui)\b|(?:浏览器应用|桌面应用|工作台)", head_text):
         return "app"
-    if re.search(r"\b(?:cli|command-line|terminal|tui|命令行)\b", head_text):
+    if re.search(r"\b(?:cli|command-line|terminal|tui)\b|(?:命令行|终端工具)", head_text):
         return "cli"
     return "library"
 
@@ -2256,11 +2271,13 @@ def check_visual(
         name_and_alt = f"{asset_path.name} {img.alt or ''}".lower()
         is_screenshot_or_demo = bool(
             re.search(
-                r"(?:screenshot|demo|preview|terminal|window|ui|app|dashboard|arch|diagram|flow|gif)",
+                r"(?:screenshot|showcase|overview|demo|preview|terminal|window|hud|cockpit|panel|workspace|ui|app|dashboard|arch|diagram|\bflow\b|gif)|"
+                r"(?:全景|实机|截图|预览|界面|仪表盘|工作台)",
                 name_and_alt,
             )
         )
-        is_banner = bool(re.search(r"(?:banner|hero|header|cover)", name_and_alt)) or (
+        is_explicit_banner = bool(re.search(r"(?:banner|header|cover|hero[-_]?banner)", name_and_alt))
+        is_banner = is_explicit_banner or (
             asset_path.suffix.lower() == ".svg" and not is_screenshot_or_demo
         )
 
@@ -3148,6 +3165,26 @@ def check_layout(
                     auto_fixable=False,
                 )
             )
+
+        # RC-VIS-007: Long visual-first README with zero visual proof anywhere
+        has_any_visual = (
+            any(not im.is_badge for im in parsed.images)
+            or any(ev.tag == "video" for ev in parsed.html_tags)
+            or any("https://github.com/user-attachments/assets/" in ln for ln in layout_lines)
+            or any(blk.lang == "mermaid" for blk in parsed.fenced_blocks)
+        )
+        if archetype in ("app", "plugin", "cli", "ai-agent") and len(parsed.lines) >= 100 and not has_any_visual:
+            findings.append(
+                Finding(
+                    rule_id="RC-VIS-007",
+                    severity="WARN",
+                    file=readme_disp,
+                    line=1,
+                    message=f"No visual proof found in a {len(parsed.lines)}-line {archetype} README (0 images/demos).",
+                    fix_hint="Add a <picture> light/dark banner, real CLI terminal SVG card (gen_assets.py), or UI screenshot above the fold.",
+                    auto_fixable=False,
+                )
+            )
         elif archetype == "app" and not has_visual_above_fold:
             findings.append(
                 Finding(
@@ -3366,6 +3403,22 @@ _COMPARATIVE_OR_NEGATED_LICENSE_RE = re.compile(
     re.IGNORECASE,
 )
 
+_ATTRIBUTION_LICENSE_RE = re.compile(
+    r"(?:"
+    r"\b(?:drew\s+reference\s+from|reference(?:d)?\s+from|adapted\s+from|based\s+on|"
+    r"inspired\s+by|derived\s+from|borrowed\s+from|absorbed\s+from|forked\s+from|"
+    r"ported\s+from|credits?\s+to|attribution)\b|"
+    r"(?:参考了?|借鉴了?|改编自|派生自|源自|并入|致谢)"
+    r")",
+    re.IGNORECASE,
+)
+
+_SEAMLESS_TECHNICAL_RE = re.compile(
+    r"\bseamless(?:ly)?\s+(?:[a-z0-9-]+\s+){0,2}"
+    r"(?:gradient|loop|looping|tile|tiling|texture|pattern|blend|blending|transition|scroll|scrolling|audio|playback)\b",
+    re.IGNORECASE,
+)
+
 _LICENSE_SECTION_PATS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("AGPL-3.0", re.compile(r"\bAGPL\b", re.IGNORECASE)),
     ("GPL-3.0", re.compile(r"\bGPL[\s-]*v?3\b", re.IGNORECASE)),
@@ -3389,6 +3442,14 @@ def _is_comparative_license_mention(text: str, start: int, end: int) -> bool:
     clause = text[left:right]
     if _COMPARATIVE_OR_NEGATED_LICENSE_RE.search(clause):
         return True
+    # Check third-party credit/attribution in the enclosing sentence (preserving parentheses)
+    sent_sep = re.compile(r"[.!?;；。\n！？]")
+    s_left = 0
+    for m in sent_sep.finditer(text, 0, start):
+        s_left = m.end()
+    before_in_sent = text[s_left:start]
+    if _ATTRIBUTION_LICENSE_RE.search(before_in_sent):
+        return True
     after = text[end : min(len(text), end + 24)]
     if re.match(r"^\s*(?:vs\.?|versus|instead|相比)\b", after, re.IGNORECASE):
         return True
@@ -3400,21 +3461,19 @@ def _extract_license_families(
     allow_bare: bool = True,
     check_comparative: bool = True,
 ) -> list[str]:
-    """Return all distinct normalized license families mentioned in text."""
+    """Return all distinct normalized license families mentioned in text, ordered by first appearance."""
     norm = text.replace("--", "-").replace("_", " ").replace("%20", " ")
-    found: list[str] = []
-    seen: set[str] = set()
+    earliest_pos: dict[str, int] = {}
     patterns = list(_LICENSE_PATTERNS) + (list(_LICENSE_SECTION_PATS) if allow_bare else [])
     for fam, pat in patterns:
-        if fam in seen:
-            continue
         for m in pat.finditer(norm):
             if check_comparative and _is_comparative_license_mention(norm, m.start(), m.end()):
                 continue
-            found.append(fam)
-            seen.add(fam)
+            prev = earliest_pos.get(fam)
+            if prev is None or m.start() < prev:
+                earliest_pos[fam] = m.start()
             break
-    return found
+    return [fam for fam, _ in sorted(earliest_pos.items(), key=lambda kv: kv[1])]
 
 
 def _match_license_family(text: str, allow_bare: bool = False) -> Optional[str]:
@@ -3716,6 +3775,8 @@ def check_antislop(
             for rule_id, pat, hint in EN_T1_RULES:
                 for m in pat.finditer(prose):
                     if is_negated_match(prose, m.start()):
+                        continue
+                    if rule_id == "EN-T1-SEAMLESS" and _SEAMLESS_TECHNICAL_RE.match(prose[m.start() :]):
                         continue
                     findings.append(
                         Finding(
@@ -4081,7 +4142,7 @@ def check_antislop(
     readme_license_line = 1
     # Check License section first
     for h, s_line, e_line in sections:
-        if re.search(r"(?:licen[cs]e|开源协议|许可协议|许可证)", h.text, re.IGNORECASE):
+        if re.search(r"(?:licen[cs]e|开源协议|许可协议|许可证|许可(?:与|及|和|\s|$))", h.text, re.IGNORECASE):
             sec_text = "\n".join(
                 scan_lines[lno - 1]
                 for lno in range(s_line + 1, e_line + 1)
@@ -4330,6 +4391,103 @@ def _read_readme_text(readme_path: Path, display_path: Optional[Path] = None) ->
         ) from exc
 
 
+def check_bilingual_sync(
+    parsed: ParsedMarkdown,
+    peer_path: Path,
+    repo_root: Path,
+    readme_disp: str,
+) -> list[Finding]:
+    """Compare primary README against its bilingual peer for structural, visual, and version drift."""
+    findings: list[Finding] = []
+    peer_disp = _rel_display(peer_path.resolve(), repo_root)
+    if not peer_path.is_file():
+        findings.append(
+            Finding(
+                rule_id="RC-I18N-001",
+                severity="ERROR",
+                file=readme_disp,
+                line=1,
+                message=f"Bilingual peer README not found: {peer_disp}.",
+                fix_hint="Provide an existing bilingual README path (e.g., README.en.md, README_ZH.md, or README.zh-CN.md).",
+                auto_fixable=False,
+            )
+        )
+        return findings
+
+    peer_text = _read_readme_text(peer_path.resolve(), display_path=peer_path)
+    peer_parsed = parse_markdown(peer_text)
+
+    h2_a = sum(1 for h in parsed.headings if h.level == 2)
+    h2_b = sum(1 for h in peer_parsed.headings if h.level == 2)
+    if abs(h2_a - h2_b) > 1:
+        findings.append(
+            Finding(
+                rule_id="RC-I18N-001",
+                severity="WARN",
+                file=readme_disp,
+                line=1,
+                message=f"Bilingual H2 section drift: {readme_disp} has {h2_a} H2 headings vs {peer_disp} ({h2_b}).",
+                fix_hint="Keep major H2 sections aligned across bilingual READMEs so readers get parity.",
+                auto_fixable=False,
+            )
+        )
+
+    imgs_a = {im.url.split("#")[0].strip() for im in parsed.images if not im.is_badge and not _is_external_url(im.url)}
+    imgs_b = {im.url.split("#")[0].strip() for im in peer_parsed.images if not im.is_badge and not _is_external_url(im.url)}
+    if imgs_a != imgs_b:
+        only_a = sorted(imgs_a - imgs_b)
+        only_b = sorted(imgs_b - imgs_a)
+        parts = []
+        if only_a:
+            parts.append(f"only in {readme_disp}: {', '.join(only_a[:3])}")
+        if only_b:
+            parts.append(f"only in {peer_disp}: {', '.join(only_b[:3])}")
+        findings.append(
+            Finding(
+                rule_id="RC-I18N-001",
+                severity="WARN",
+                file=readme_disp,
+                line=1,
+                message=f"Bilingual local image drift ({'; '.join(parts)}).",
+                fix_hint="Ensure both bilingual READMEs embed the same visual assets.",
+                auto_fixable=False,
+            )
+        )
+
+    badges_a = sum(1 for im in parsed.images if im.is_badge and im.line <= 50)
+    badges_b = sum(1 for im in peer_parsed.images if im.is_badge and im.line <= 50)
+    if abs(badges_a - badges_b) > 1:
+        findings.append(
+            Finding(
+                rule_id="RC-I18N-001",
+                severity="WARN",
+                file=readme_disp,
+                line=1,
+                message=f"Bilingual hero badge count drift: {readme_disp} has {badges_a} vs {peer_disp} ({badges_b}).",
+                fix_hint="Sync hero badge rows between bilingual READMEs.",
+                auto_fixable=False,
+            )
+        )
+
+    semver_re = re.compile(r"\bv(\d+\.\d+\.\d+)\b")
+    vers_a = sorted(set(semver_re.findall("\n".join(parsed.prose_lines))))
+    vers_b = sorted(set(semver_re.findall("\n".join(peer_parsed.prose_lines))))
+    if vers_a and vers_b and vers_a[-1] != vers_b[-1]:
+        findings.append(
+            Finding(
+                rule_id="RC-I18N-001",
+                severity="WARN",
+                file=readme_disp,
+                line=1,
+                message=f"Bilingual version drift: {readme_disp} mentions v{vers_a[-1]} vs {peer_disp} (v{vers_b[-1]}).",
+                fix_hint="Update stale version mentions across both bilingual READMEs.",
+                auto_fixable=False,
+            )
+        )
+
+    return findings
+
+
 def audit_readme(
     readme_path: Path,
     repo_root: Optional[Path] = None,
@@ -4337,6 +4495,7 @@ def audit_readme(
     lang: str = "auto",
     social_preview_path: Optional[Path] = None,
     strict: bool = False,
+    bilingual_peer: Optional[Path] = None,
 ) -> AuditReport:
     readme_resolved = readme_path.resolve()
     root_resolved = (repo_root or readme_resolved.parent).resolve()
@@ -4363,6 +4522,8 @@ def audit_readme(
     all_findings.extend(
         check_antislop(parsed, root_resolved, readme_disp, lang, detected_lang)
     )
+    if bilingual_peer is not None:
+        all_findings.extend(check_bilingual_sync(parsed, bilingual_peer, root_resolved, readme_disp))
 
     # Apply inline <!-- repo-craft:ignore RULE_ID --> suppressions
     filtered = [f for f in all_findings if not _is_suppressed(f, parsed.suppressions)]
@@ -4437,8 +4598,14 @@ def format_text(report: AuditReport) -> str:
 
     out.append("")
     out.append("-" * 72)
+    reason = ""
+    if not s["passed"] and s["errors"] == 0:
+        if s["score"] < 85:
+            reason = f" (below 85/100 pass gate)"
+        elif s["warnings"] > 0:
+            reason = f" (strict mode: {s['warnings']} warning(s))"
     out.append(
-        f"Scorecard: {status} | Score: {s['score']}/100 | "
+        f"Scorecard: {status}{reason} | Score: {s['score']}/100 | "
         f"Errors: {s['errors']} | Warnings: {s['warnings']} | Info: {s['info']}"
     )
     return "\n".join(out)
@@ -4483,6 +4650,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Optional path to 1280x640 social preview image to validate (RC-VIS-006).",
     )
     parser.add_argument(
+        "--check-bilingual",
+        dest="bilingual_peer",
+        default=None,
+        help="Optional path to translated peer README to check structural/visual/version sync (RC-I18N-001).",
+    )
+    parser.add_argument(
         "--format",
         choices=("text", "json"),
         default="text",
@@ -4519,6 +4692,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     repo_root = Path(args.repo_root) if args.repo_root else readme_path.resolve().parent
     social_preview = Path(args.social_preview) if args.social_preview else None
+    bilingual_peer = Path(args.bilingual_peer) if args.bilingual_peer else None
 
     try:
         report = audit_readme(
@@ -4528,6 +4702,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             lang=args.lang,
             social_preview_path=social_preview,
             strict=args.strict,
+            bilingual_peer=bilingual_peer,
         )
     except ReadmeDecodeError as exc:
         print(str(exc), file=sys.stderr)

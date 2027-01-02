@@ -1247,6 +1247,95 @@ class TestPreviewRenderRegressions(unittest.TestCase):
             self.assertEqual(list(res_single.keys()), ["light"])
             self.assertEqual(m_cap_single.call_count, 1)
 
+    def test_cjk_banner_cursor_spacing_and_craft_badge_width(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            out_th = tmp_dir / "th"
+            p_th = run_py(
+                GEN_ASSETS,
+                [
+                    "banner",
+                    "--title",
+                    "视频知识库",
+                    "--tagline",
+                    "零 PyTorch 本地视频第二大脑：SQLite + ONNX 检索与 Obsidian 同步",
+                    "--preset",
+                    "terminal-hacker",
+                    "--out-dir",
+                    str(out_th),
+                ],
+            )
+            self.assertEqual(p_th.returncode, 0, p_th.stderr)
+            th_svg = (out_th / "banner-light.svg").read_text(encoding="utf-8")
+            m_cur = re.search(r'<rect x="(\d+)" y="95" width="14"', th_svg)
+            self.assertIsNotNone(m_cur)
+            cursor_x = int(m_cur.group(1))
+            self.assertLessEqual(cursor_x, 345, f"CJK cursor drifted too far right: x={cursor_x}")
+            self.assertGreaterEqual(cursor_x, 305, f"CJK cursor too close/overlapping: x={cursor_x}")
+
+            out_cb = tmp_dir / "cb"
+            long_zh_tag = "零 PyTorch 本地视频第二大脑：SQLite FTS5 + ONNX 向量检索 + 原生 MCP 服务与 Obsidian 双向同步"
+            p_cb = run_py(
+                GEN_ASSETS,
+                [
+                    "banner",
+                    "--title",
+                    "视频知识库",
+                    "--tagline",
+                    long_zh_tag,
+                    "--preset",
+                    "craft-badge",
+                    "--out-dir",
+                    str(out_cb),
+                ],
+            )
+            self.assertEqual(p_cb.returncode, 0, p_cb.stderr)
+            cb_svg = (out_cb / "banner-light.svg").read_text(encoding="utf-8")
+            # Without right tags, craft-badge should preserve far more than midpoint truncation
+            self.assertIn("Obsidian", cb_svg)
+
+    def test_terminal_delimiter_aware_wrapping_no_midword_splits(self) -> None:
+        choices = "  {login,refresh,digest,whoami,status,courses,term,today,next,week,hw,hw-grades,hw-ls,hw-info,hw-questions,active,course-notice,wrong,exam,notice,progress,chapters,materials,download,pan,pan-dl,ics}"
+        svg = gen_assets.build_terminal_svg("pwsh — xxt", "xxt --help", choices, width=880)
+        self.assertIn("hw-info,", svg)
+        self.assertIn("download,", svg)
+        self.assertIn("pan-dl,", svg)
+        self.assertNotIn("downloa</text>", svg)
+        ET.fromstring(svg)
+
+    def test_preview_expand_details_and_full_page(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            readme = tmp_dir / "README.md"
+            readme.write_text(
+                "# Expand Test\n\n<details>\n<summary>Gallery</summary>\n\nInside details.\n\n</details>\n",
+                encoding="utf-8",
+            )
+            out_dir = tmp_dir / "out"
+            captured_heights: list[int] = []
+
+            def fake_capture(browser: str, html_path: Path, png_path: Path, **kwargs: object) -> bool:
+                captured_heights.append(int(kwargs.get("viewport_height", 0)))
+                png_path.write_bytes(b"fake-png")
+                return True
+
+            with (
+                mock.patch.object(preview_render, "find_browser", return_value="mock-edge"),
+                mock.patch.object(preview_render, "capture_html_screenshot", side_effect=fake_capture),
+            ):
+                res = preview_render.render_preview(
+                    readme_path=readme,
+                    out_dir=out_dir,
+                    themes=["dark"],
+                    screenshot=True,
+                    expand_details=True,
+                    full_page=True,
+                )
+            html_out = res["dark"]["html"].read_text(encoding="utf-8")
+            self.assertIn("<details open>", html_out)
+            self.assertEqual(len(captured_heights), 1)
+            self.assertGreaterEqual(captured_heights[0], 1600)
+
 
 if __name__ == "__main__":
     unittest.main()

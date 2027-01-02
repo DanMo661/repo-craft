@@ -1945,6 +1945,169 @@ outsidetool run
                 self.assertNotIn(Path(tmp).drive, res.stdout)
             self.assertNotIn("/Users", res.stdout)
 
+    def test_license_credits_attribution_and_text_order(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "LICENSE").write_text(MIT_LICENSE_TEXT, encoding="utf-8")
+            (root / "package.json").write_text(
+                json.dumps({"name": "visor-demo", "license": "MIT", "dsh": {"bundle": {}}}),
+                encoding="utf-8",
+            )
+            readme_en = root / "README.en.md"
+            readme_en.write_text(
+                """# Visor Demo
+
+Telemetry plugin for DeepSeek Harness.
+
+```bash
+dsh plugin add visor-demo
+```
+
+## License & Credits
+
+MIT License — see [LICENSE](LICENSE).
+
+Selected UX patterns drew reference from [ZCode](https://github.com/zai-org/ZCode) (Apache-2.0; rewritten here).
+""",
+                encoding="utf-8",
+            )
+            rep_en = auditor.audit_readme(readme_en, repo_root=root)
+            self.assertEqual(rep_en.archetype, "plugin")
+            self.assertEqual(_findings_for(rep_en, "TD-T3-LICENSE-MISMATCH"), [])
+            self.assertTrue(rep_en.summary["passed"])
+
+            readme_zh = root / "README.md"
+            readme_zh.write_text(
+                """# Visor Demo
+
+给 DeepSeek Harness 用的极光仪表盘插件。
+
+```bash
+dsh plugin add visor-demo
+```
+
+## 许可与致谢
+
+本项目以 MIT 协议开源，详见 [LICENSE](LICENSE)。
+
+部分交互细节参考了 [ZCode](https://github.com/zai-org/ZCode)（Apache-2.0）。
+""",
+                encoding="utf-8",
+            )
+            rep_zh = auditor.audit_readme(readme_zh, repo_root=root)
+            self.assertEqual(rep_zh.archetype, "plugin")
+            self.assertEqual(_findings_for(rep_zh, "TD-T3-LICENSE-MISMATCH"), [])
+            self.assertTrue(rep_zh.summary["passed"])
+
+    def test_detect_archetype_cjk_without_word_boundary_bug(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cases = [
+                ("ai-agent", "# AgentHub\n\n支持可复用的多智能体工作流编排。\n"),
+                ("hardware", "# BoardFW\n\n面向电赛的嵌入式固件开发板与驱动。\n"),
+                ("cli", "# FastTool\n\n纯 Python 命令行交互工具。\n"),
+            ]
+            for expected, text in cases:
+                p = root / f"{expected}.md"
+                p.write_text(text, encoding="utf-8")
+                rep = auditor.audit_readme(p, repo_root=root)
+                self.assertEqual(rep.archetype, expected, f"Expected {expected}, got {rep.archetype}")
+
+    def test_rc_vis_005_showcase_not_banner_and_rc_vis_007_recall(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            assets = root / "assets"
+            assets.mkdir()
+            _make_opaque_png(assets / "hero-showcase.png", (13, 17, 23), (240, 246, 252), size=(1440, 660))
+            readme_ui = root / "README_UI.md"
+            readme_ui.write_text(
+                """# Cockpit
+
+UI plugin with live telemetry.
+
+<img src="assets/hero-showcase.png" width="100%" alt="全景：极光仪表盘与工作流运行卡" />
+""",
+                encoding="utf-8",
+            )
+            rep_ui = auditor.audit_readme(readme_ui, repo_root=root, archetype="plugin")
+            self.assertEqual(_findings_for(rep_ui, "RC-VIS-005"), [])
+            self.assertEqual(_findings_for(rep_ui, "RC-VIS-007"), [])
+
+            # 110-line CLI README with zero visuals triggers RC-VIS-007 WARN
+            long_cli = root / "README_LONG.md"
+            body = "\n".join(f"- Command {i}: inspect local records." for i in range(105))
+            long_cli.write_text(f"# PlainCLI\n\nLocal CLI utility.\n\n```bash\nplaincli status\n```\n\n{body}\n", encoding="utf-8")
+            rep_long = auditor.audit_readme(long_cli, repo_root=root, archetype="cli")
+            vis7 = _findings_for(rep_long, "RC-VIS-007")
+            self.assertEqual(len(vis7), 1)
+            self.assertEqual(vis7[0].severity, "WARN")
+
+    def test_seamless_technical_exemption_bilingual_sync_and_score_gate_text(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            readme_en = root / "README.md"
+            readme_en.write_text(
+                """# GradientTool
+
+Renders v1.2.0 charts with a seamless aurora gradient and smooth transitions.
+
+```bash
+gradienttool render
+```
+
+## Install
+
+Run `pip install gradienttool`.
+""",
+                encoding="utf-8",
+            )
+            rep_ok = auditor.audit_readme(readme_en, repo_root=root, archetype="cli", lang="en")
+            self.assertEqual(_findings_for(rep_ok, "EN-T1-SEAMLESS"), [])
+
+            readme_slop = root / "README_SLOP.md"
+            readme_slop.write_text(
+                "# SlopTool\n\nProvides seamless integration with every cloud provider.\n\n```bash\nslop run\n```\n",
+                encoding="utf-8",
+            )
+            rep_slop = auditor.audit_readme(readme_slop, repo_root=root, archetype="cli", lang="en")
+            self.assertEqual(len(_findings_for(rep_slop, "EN-T1-SEAMLESS")), 1)
+
+            # Bilingual drift check (version mismatch v1.2.0 vs v1.0.0)
+            readme_zh = root / "README_ZH.md"
+            readme_zh.write_text(
+                """# GradientTool
+
+渲染 v1.0.0 图表。
+
+```bash
+gradienttool render
+```
+
+## 安装
+
+运行 `pip install gradienttool`。
+""",
+                encoding="utf-8",
+            )
+            rep_bi = auditor.audit_readme(
+                readme_en, repo_root=root, archetype="cli", bilingual_peer=readme_zh
+            )
+            i18n = _findings_for(rep_bi, "RC-I18N-001")
+            self.assertEqual(len(i18n), 1)
+            self.assertIn("v1.2.0", i18n[0].message)
+            self.assertIn("v1.0.0", i18n[0].message)
+
+            # Scorecard pass-gate explanation when 0 errors & score < 85
+            fake_report = auditor.AuditReport(
+                readme="README.md",
+                archetype="plugin",
+                lang="zh",
+                summary={"score": 80, "errors": 0, "warnings": 4, "info": 0, "passed": False},
+                metrics={},
+                findings=[],
+            )
+            self.assertIn("below 85/100 pass gate", auditor.format_text(fake_report))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
