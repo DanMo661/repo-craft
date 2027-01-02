@@ -1940,7 +1940,9 @@ outsidetool run
             self.assertEqual(len(payload["findings"]), 1)
             self.assertEqual(payload["findings"][0]["file"], "README.md")
             self.assertNotIn("secret_host_folder", res.stdout)
-            self.assertNotIn(Path(tmp).drive, res.stdout)
+            self.assertNotIn(str(Path(tmp)), res.stdout)
+            if Path(tmp).drive:
+                self.assertNotIn(Path(tmp).drive, res.stdout)
             self.assertNotIn("/Users", res.stdout)
 
 
